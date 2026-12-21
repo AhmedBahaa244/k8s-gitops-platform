@@ -51,7 +51,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-ingress-controller
+  name: allow-http
   namespace: orderflow
 spec:
   podSelector:
@@ -62,11 +62,9 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: ingress-nginx
-      ports:
+    # The HTTP front door is open on one port: the ingress controller, the load
+    # test and the network policy check all arrive on 8080.
+    - ports:
         - port: 8080
           protocol: TCP
 ---
@@ -82,10 +80,13 @@ spec:
   policyTypes:
     - Ingress
   ingress:
+    # Only the API and the backup/restore Jobs may talk to the database.
     - from:
         - podSelector:
-            matchLabels:
-              app: api
+            matchExpressions:
+              - key: app
+                operator: In
+                values: ["api", "db-backup", "db-restore"]
       ports:
         - port: 5432
           protocol: TCP
