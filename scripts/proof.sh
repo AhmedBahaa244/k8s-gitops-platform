@@ -89,8 +89,11 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/ch
   --set images.api.digest= \
   --set images.frontend.repository="${IMAGE_PREFIX}/frontend" \
   --set images.frontend.tag="${IMAGE_TAG}" \
-  --set images.frontend.digest= \
-  --wait --timeout 10m
+  --set images.frontend.digest=
+
+# No --wait: it would also wait for the backup PVC to bind (it binds on first
+# use) and for the suspended restore Job to start (it never does). The rollout
+# status checks below wait for the things that actually have to be ready.
 for d in api frontend redis; do
   "${KUBECTL[@]}" -n "$NAMESPACE" rollout status "deploy/$d" --timeout=300s
 done
