@@ -39,7 +39,10 @@ kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_
 
 section "2. install ArgoCD ${ARGO_VERSION}"
 "${KUBECTL[@]}" create namespace argocd --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f -
-"${KUBECTL[@]}" apply -n argocd -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGO_VERSION}/manifests/install.yaml"
+# Server-side apply: the ArgoCD CRDs are large enough that client-side apply
+# fails on the last-applied-configuration annotation (262144 byte limit).
+"${KUBECTL[@]}" apply --server-side --force-conflicts -n argocd \
+  -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGO_VERSION}/manifests/install.yaml"
 for d in argocd-redis argocd-repo-server argocd-server argocd-applicationset-controller argocd-notifications-controller; do
   "${KUBECTL[@]}" -n argocd rollout status "deployment/$d" --timeout=420s || true
 done
