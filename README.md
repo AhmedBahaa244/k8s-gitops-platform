@@ -27,6 +27,7 @@ chart/orderflow/
     backup.yaml          backup PVC, pg_dump CronJob, suspended restore Job
     policy.yaml          ResourceQuota and LimitRange
 platform/namespace.yaml  the namespace, with Pod Security labels
+gitops/application.yaml  the ArgoCD Application that deploys the chart from this repo
 .yamllint.yaml           the YAML lint rules
 .github/workflows/ci.yml validate, prove, scan, publish
 ```
@@ -122,6 +123,8 @@ What the run does not prove: anything on a managed cluster, anything about TLS o
 
 **The janitor is the only thing with API permissions.** A dedicated ServiceAccount and a Role for pods and jobs in one namespace. The app pods mount no token at all. The proof checks the denials with `kubectl auth can-i`.
 
+**ArgoCD ignores `spec.replicas`.** The HPA owns that field. Without `ignoreDifferences` on `/spec/replicas`, self-heal drags the Deployment back to the git value and the autoscaler pushes it up again, forever. The GitOps job proves the other half: delete a Service by hand and ArgoCD recreates it.
+
 **The chart is the source, not the cluster.** Every object comes from a template plus values, so `helm template` shows exactly what will be applied and a second environment is a values file, not a copy of the YAML.
 
 **Every pod has a ceiling.** A ResourceQuota caps the namespace and a LimitRange fills in defaults and a per-container maximum, so a pod that asks for nothing still gets measurable requests and one that asks for 2 CPUs is refused.
@@ -138,7 +141,8 @@ What the run does not prove: anything on a managed cluster, anything about TLS o
 - No TLS, no external DNS, no cloud load balancer.
 - The database Secret is created by a script and lives only in the cluster. That is better than committing it, but it is still a plain Kubernetes Secret in etcd: no external secret manager, no rotation policy.
 - One PostgreSQL instance. No replication, no point-in-time recovery.
-- No GitOps and no monitoring stack. I have not studied ArgoCD or Prometheus yet, so they are not here rather than half-done.
+- No monitoring stack yet. Prometheus and Grafana are the next phase.
+- ArgoCD is installed into a kind cluster in CI. Nothing here runs against a real cluster with a real Git remote you control, and there is no multi-environment promotion.
 - Redis is a cache with no persistence. Losing it costs one extra database read.
 
 MIT
