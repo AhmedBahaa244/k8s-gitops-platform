@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Bring the whole thing up on a local kind cluster.
+set -Eeuo pipefail
+CLUSTER_NAME="${CLUSTER_NAME:-orderflow}"
+NAMESPACE="${NAMESPACE:-orderflow}"
+IMAGE_PREFIX="${IMAGE_PREFIX:-orderflow}"
+IMAGE_TAG="${IMAGE_TAG:-dev}"
+KUBECTL=(kubectl --context "kind-${CLUSTER_NAME}")
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+docker build -t "${IMAGE_PREFIX}/api:${IMAGE_TAG}" "$ROOT/app/api"
+docker build -t "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" "$ROOT/app/frontend"
+
+if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
+  kind create cluster --config "$ROOT/platform/kind-config.yaml" --name "$CLUSTER_NAME"
+fi
+kind load docker-image "${IMAGE_PREFIX}/api:${IMAGE_TAG}" --name "$CLUSTER_NAME"
+kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_NAME"
+
+"${KUBECTL[@]}" apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+"${KUBECTL[@]}" -n kube-system patch deployment metrics-server --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+"${KUBECTL[@]}" -n kube-system rollout status deployment/metrics-server --timeout=180s
+"${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
+"${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
+
+"${KUBECTL[@]}" apply -f "$ROOT/k8s/00-namespace.yaml"
+NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" "$ROOT/scripts/create-secret.sh"
+"${KUBECTL[@]}" apply -f "$ROOT/k8s/"
+"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/api api="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
+"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/frontend frontend="${IMAGE_PREFIX}/frontend:${IMAGE_TAG}"
+for d in api frontend redis; do "${KUBECTL[@]}" -n "$NAMESPACE" rollout status "deploy/$d" --timeout=300s; done
+"${KUBECTL[@]}" -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
+echo
+echo "The kind port mapping does not answer everywhere, so forward the controller:"
+echo "  kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80 &"
+echo "  curl -s -H 'Host: orderflow.local' http://localhost:18080/healthz"
