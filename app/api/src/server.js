@@ -185,12 +185,6 @@ app.get('/api/fib', (req, res) => {
   res.json({ n, value, computeMs: Math.round(ms) });
 });
 
-// Deliberate fault endpoint. It exists so the alerting path can be exercised
-// for real (the OrderflowHighErrorRate rule) instead of being taken on faith.
-app.get('/api/boom', (req, res) => {
-  res.status(500).json({ error: 'deliberate failure for alert testing' });
-});
-
 app.use((req, res) => res.status(404).json({ error: 'not found' }));
 
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars

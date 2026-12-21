@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The proof run. Everything the README claims comes from this transcript: a real
-# cluster, real pods, real failures. If a step does not happen the script exits
-# non-zero, so a green run means every assertion below actually passed.
+# cluster, real pods, real failures. Each check asserts the result and exits
+# non-zero if it did not happen, so a green run means it all actually worked.
 #
 # Requires: docker, kind, kubectl, helm. Run: make proof
 set -Eeuo pipefail
@@ -10,8 +10,6 @@ CLUSTER_NAME="${CLUSTER_NAME:-orderflow}"
 NAMESPACE="${NAMESPACE:-orderflow}"
 IMAGE_PREFIX="${IMAGE_PREFIX:-orderflow}"
 IMAGE_TAG="${IMAGE_TAG:-ci}"
-PROM_NAMESPACE="${PROM_NAMESPACE:-monitoring}"
-PROM_VERSION="${PROM_VERSION:-96.9.1}"
 OUT_DIR="${OUT_DIR:-docs/proof}"
 KUBECTL=(kubectl --context "kind-${CLUSTER_NAME}")
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,30 +41,22 @@ fi
 kind load docker-image "${IMAGE_PREFIX}/api:${IMAGE_TAG}" --name "$CLUSTER_NAME"
 kind load docker-image "${IMAGE_PREFIX}/worker:${IMAGE_TAG}" --name "$CLUSTER_NAME"
 
-section "3. cluster add-ons: metrics-server, ingress-nginx, kube-prometheus-stack"
+section "3. cluster add-ons: metrics-server (for the HPA) and ingress-nginx"
 "${KUBECTL[@]}" apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 "${KUBECTL[@]}" -n kube-system patch deployment metrics-server --type=json \
   -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 "${KUBECTL[@]}" -n kube-system rollout status deployment/metrics-server --timeout=180s
-
 "${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
 
-helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null
-helm repo update >/dev/null
-helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install kube-prometheus-stack \
-  prometheus-community/kube-prometheus-stack \
-  --namespace "$PROM_NAMESPACE" --create-namespace \
-  --version "$PROM_VERSION" \
-  --set grafana.adminPassword=admin \
-  --set prometheus.prometheusSpec.retention=1h \
-  --set prometheus.prometheusSpec.resources.requests.memory=256Mi \
-  --set prometheus.prometheusSpec.resources.limits.memory=1500Mi \
-  --timeout 12m
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" wait --for=condition=ready pod -l app.kubernetes.io/name=prometheus --timeout=480s
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" wait --for=condition=ready pod -l app.kubernetes.io/name=grafana --timeout=300s
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" wait --for=condition=ready pod -l app.kubernetes.io/name=alertmanager --timeout=300s
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" get pods
+# The pod being Ready is not the same as the node answering on port 80 yet, so
+# wait for an actual HTTP response before testing anything through the ingress.
+for i in $(seq 1 30); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/ || true)
+  echo "ingress probe ${i}: ${code:-none}"
+  if [ -n "${code:-}" ] && [ "$code" != "000" ]; then break; fi
+  sleep 3
+done
 
 section "4. install the chart with Helm"
 "${KUBECTL[@]}" apply -f "$ROOT/platform/namespace.yaml"
@@ -83,8 +73,8 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/ch
 "${KUBECTL[@]}" -n "$NAMESPACE" get hpa,pdb,networkpolicy,role,rolebinding,serviceaccount
 
 section "5. smoke test through the ingress controller"
-curl -sS -H 'Host: orderflow.local' http://localhost/healthz; echo
-curl -sS -H 'Host: orderflow.local' http://localhost/readyz; echo
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/healthz; echo
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/readyz; echo
 for i in 1 2 3 4 5; do
   curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
     -d "{\"payload\":\"proof-run-${i}\",\"iterations\":20000}" http://localhost/api/jobs; echo
@@ -175,7 +165,6 @@ section "11. proof: RBAC - the janitor may delete pods and nothing else"
 echo "--- pods after the janitor ran (finished-pod should be gone) ---"
 "${KUBECTL[@]}" -n "$NAMESPACE" get pods
 "${KUBECTL[@]}" -n "$NAMESPACE" get pod finished-pod >/dev/null 2>&1 && fail "the janitor did not delete the finished pod"
-echo "--- what the janitor identity is allowed to do ---"
 JAN="system:serviceaccount:${NAMESPACE}:orderflow-janitor"
 APP="system:serviceaccount:${NAMESPACE}:orderflow"
 echo -n "janitor delete pods:        "; "${KUBECTL[@]}" auth can-i delete pods --as="$JAN" -n "$NAMESPACE"
@@ -188,40 +177,7 @@ echo -n "app list pods:              "; "${KUBECTL[@]}" auth can-i list pods --a
 "${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" | grep -qx no || fail "the application service account has API permissions it does not need"
 ok "the janitor deleted a finished pod and is denied deployments and secrets; the app identity has no permissions at all"
 
-section "12. proof: metrics, dashboard and a real alert"
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" get servicemonitor | grep orderflow
-"${KUBECTL[@]}" -n "$NAMESPACE" get configmap -l grafana_dashboard=1
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" port-forward svc/kube-prometheus-stack-prometheus 19090:9090 >/dev/null 2>&1 &
-PF1=$!
-"${KUBECTL[@]}" -n "$PROM_NAMESPACE" port-forward svc/kube-prometheus-stack-grafana 13000:80 >/dev/null 2>&1 &
-PF2=$!
-sleep 8
-echo "--- request rate from Prometheus ---"
-curl -sS 'http://localhost:19090/api/v1/query?query=sum(rate(orderflow_http_requests_total%5B5m%5D))' | jq -c '.data.result'
-echo "--- scrape targets for orderflow ---"
-curl -sS 'http://localhost:19090/api/v1/query?query=up%7Bjob%3D~%22.*orderflow.*%22%7D' | jq -r '.data.result[] | "\(.metric.job) namespace=\(.metric.namespace) up=\(.value[1])"'
-curl -sS 'http://localhost:19090/api/v1/query?query=up%7Bjob%3D~%22.*orderflow.*%22%7D' | jq -e '[.data.result[].value[1]] | map(select(. == "1")) | length >= 2' >/dev/null \
-  || fail "Prometheus is not scraping both orderflow services"
-echo "--- dashboards loaded in Grafana ---"
-curl -sS -u admin:admin 'http://localhost:13000/api/search?query=orderflow' | jq -r '.[] | "\(.title) (uid=\(.uid))"'
-curl -sS -u admin:admin 'http://localhost:13000/api/search?query=orderflow' | grep -q 'Orderflow' || fail "the Grafana dashboard was not loaded"
-echo "--- driving 500s to fire OrderflowHighErrorRate (for: 2m) ---"
-"${KUBECTL[@]}" -n "$NAMESPACE" run boom --image=busybox:1.36 --restart=Never \
-  --command -- sh -c 'while true; do wget -q -O /dev/null "http://orderflow-api/api/boom"; done'
-STATE=none
-for i in $(seq 1 15); do
-  sleep 20
-  STATE=$(curl -sS 'http://localhost:19090/api/v1/query?query=ALERTS%7Balertname%3D%22OrderflowHighErrorRate%22%7D' | jq -r '.data.result[0].metric.alertstate // "none"')
-  echo "t+$((i*20))s alert state: $STATE"
-  [ "$STATE" = "firing" ] && break
-done
-"${KUBECTL[@]}" -n "$NAMESPACE" delete pod boom --ignore-not-found
-curl -sS 'http://localhost:19090/api/v1/query?query=ALERTS%7Balertname%3D%22OrderflowHighErrorRate%22%7D' | jq -c '.data.result'
-[ "$STATE" = "firing" ] || fail "the error-rate alert never fired"
-kill $PF1 $PF2 2>/dev/null || true
-ok "Prometheus scraped both services, Grafana loaded the dashboard, and the error-rate alert fired for real"
-
-section "13. summary"
+section "12. summary"
 "${KUBECTL[@]}" -n "$NAMESPACE" get deploy,sts,svc,hpa,pdb,cronjob -o wide
 "${KUBECTL[@]}" -n "$NAMESPACE" top pods || true
 "${KUBECTL[@]}" -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -15

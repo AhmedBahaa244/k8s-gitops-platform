@@ -3,54 +3,31 @@
 The questions this project invites, answered the way I would answer them out loud.
 
 **Why a StatefulSet for Postgres and a Deployment for the API?**
-The API is stateless: any replica can serve any request, so a Deployment with a rolling update is
-enough. Postgres needs a stable network identity and its own persistent volume that survives
-rescheduling, which is what a StatefulSet with a `volumeClaimTemplates` gives.
+The API is stateless, so any replica can serve any request and a rolling update is enough. Postgres needs a stable identity and its own volume that survives rescheduling, which is what a StatefulSet with `volumeClaimTemplates` gives.
 
 **Liveness vs readiness?**
-Liveness answers "should this container be restarted". Readiness answers "should this pod receive
-traffic". My `/readyz` checks the database; if Postgres blips, pods leave the endpoints and come back
-when it recovers, instead of all restarting at once. Restarting does not fix a database outage; it
-just adds a cold start to it.
+Liveness answers "should this container be restarted". Readiness answers "should this pod receive traffic". My `/readyz` checks the database, so when Postgres goes away the pods leave the endpoints and come back when it returns, instead of all restarting at once. Restarting does not fix a database outage.
 
 **What does the HPA actually measure?**
-CPU utilisation as a percentage of the container's *request*, not its limit. Requests are 100m, target
-is 60%, so a replica scales when it is using about 60m. Limits are for throttling and eviction, not
-for autoscaling. That is why the requests are set honestly rather than padded.
-
-**Why does the HPA and ArgoCD conflict, and how did you fix it?**
-ArgoCD compares live state with Git. Git says `replicas: 2`; the HPA has scaled to 6; ArgoCD
-self-heal drags it back to 2, the HPA scales it up again, forever. The fix is
-`ignoreDifferences: /spec/replicas` on the Application, which tells ArgoCD that field belongs to
-another controller.
+CPU utilisation as a percentage of the container request, not the limit. Requests are 100m and the target is 60%, so a replica scales when it is using about 60m. Limits are for throttling and eviction.
 
 **Why `maxUnavailable: 0` on the rolling update?**
-Availability over speed. A new pod must pass readiness before an old one is removed, so the Service
-never drops below the current replica count. It costs capacity during a rollout and that is the right
-trade for an API.
+Availability over speed. A new pod must pass readiness before an old one is removed, so the Service never drops below the current replica count.
 
-**How does a pod being killed not drop requests?**
-Three things together: more than one replica, readiness gating, and a `preStop` sleep of 5 seconds so
-the endpoint removal propagates before the process stops listening. `SIGTERM` then drains in-flight
-requests. I measured it: a curl loop runs through the ingress while a pod is deleted, and the failure
-count stays at zero.
+**How does killing a pod not drop requests?**
+Three things together: more than one replica, readiness gating, and a `preStop` sleep so the endpoint is removed before the process stops listening. `SIGTERM` then drains what is in flight. I measured it: a request loop runs through the ingress while a pod is deleted and the failure count stays at zero.
 
 **What does `FOR UPDATE SKIP LOCKED` solve?**
-Two workers polling the same table would otherwise claim the same row. `SKIP LOCKED` makes each
-transaction skip rows another transaction has locked, so each worker takes a different job, with no
-extra queue system.
+Two workers polling the same table would otherwise claim the same row. `SKIP LOCKED` skips rows another transaction has locked, so each worker takes a different job without an extra queue system.
 
-**How do you know the manifests are valid before they hit a cluster?**
-`helm lint --strict` plus `helm template` piped into kubeconform, which validates each object against
-the Kubernetes OpenAPI schema for a specific version. CRDs (ServiceMonitor, PrometheusRule) are
-skipped because their schemas live with the operator, not upstream.
+**Why does the janitor have its own ServiceAccount?**
+Because it is the only thing that calls the Kubernetes API. It gets a Role for pods and jobs in one namespace and nothing else, and the app pods get no token at all. The proof run checks the denials with `kubectl auth can-i` so it is verified, not assumed.
+
+**How do you know the manifests are valid before they reach a cluster?**
+`helm lint --strict` plus `helm template` piped into kubeconform, which validates each object against the Kubernetes OpenAPI schema for a specific version.
 
 **What is not covered here?**
-Managed Kubernetes (EKS), TLS, external secrets, database backups and replication, and a monitoring
-stack wired into the automated proof. The README lists them as limits rather than pretending
-otherwise.
+Managed Kubernetes (EKS), TLS, external secret management, database backups and replication, GitOps, and a monitoring stack. The README lists them as limits instead of pretending otherwise.
 
 **Why is the image tag a commit SHA?**
-So the running image maps to an exact commit. `latest` makes rollbacks and audits guesswork. CI writes
-the SHA into `values.yaml`, which means the deployment is a Git commit, which means every rollout is
-reviewable and revertible.
+So the running image maps to an exact commit. `latest` makes rollbacks and audits guesswork.
