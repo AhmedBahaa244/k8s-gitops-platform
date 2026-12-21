@@ -1,0 +1,188 @@
+'use strict';
+
+const express = require('express');
+const { Pool } = require('pg');
+const { createClient } = require('redis');
+
+const PORT = parseInt(process.env.PORT || '8080', 10);
+const CACHE_TTL_SECONDS = parseInt(process.env.CACHE_TTL_SECONDS || '30', 10);
+const CACHE_KEY = 'tasks:list';
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  max: 5,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 3000,
+});
+
+const redis = createClient({ url: process.env.REDIS_URL });
+redis.on('error', (err) => {
+  console.error(JSON.stringify({ level: 'error', msg: 'redis error', error: err.message }));
+});
+
+pool.on('error', (err) => {
+  console.error(JSON.stringify({ level: 'error', msg: 'idle pg client error', error: err.message }));
+});
+
+async function migrate() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS tasks (
+      id         bigserial PRIMARY KEY,
+      title      text        NOT NULL,
+      done       boolean     NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now()
+    )
+  `);
+}
+
+async function waitForDependencies(attempts = 60, delayMs = 2000) {
+  for (let i = 1; i <= attempts; i += 1) {
+    try {
+      await pool.query('SELECT 1');
+      if (!redis.isOpen) await redis.connect();
+      await redis.ping();
+      return;
+    } catch (err) {
+      console.log(JSON.stringify({ level: 'warn', msg: 'dependency not ready', attempt: i, error: err.message }));
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  }
+  throw new Error('dependencies did not become reachable in time');
+}
+
+async function invalidateCache() {
+  try {
+    await redis.del(CACHE_KEY);
+  } catch (err) {
+    console.error(JSON.stringify({ level: 'warn', msg: 'cache invalidation failed', error: err.message }));
+  }
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '32kb' }));
+
+app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
+
+// Readiness means "I can serve a request", so both dependencies are checked.
+app.get('/readyz', async (req, res) => {
+  const checks = { database: 'down', redis: 'down' };
+  try {
+    await pool.query('SELECT 1');
+    checks.database = 'up';
+  } catch (err) { /* left as down */ }
+  try {
+    if (!redis.isOpen) await redis.connect();
+    await redis.ping();
+    checks.redis = 'up';
+  } catch (err) { /* left as down */ }
+  const ready = checks.database === 'up' && checks.redis === 'up';
+  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not-ready', checks });
+});
+
+app.get('/api/tasks', async (req, res, next) => {
+  try {
+    const cached = await redis.get(CACHE_KEY).catch(() => null);
+    if (cached) return res.json({ source: 'cache', tasks: JSON.parse(cached) });
+    const out = await pool.query('SELECT id, title, done, created_at FROM tasks ORDER BY id DESC LIMIT 100');
+    await redis.set(CACHE_KEY, JSON.stringify(out.rows), { EX: CACHE_TTL_SECONDS }).catch(() => {});
+    return res.json({ source: 'database', tasks: out.rows });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post('/api/tasks', async (req, res, next) => {
+  try {
+    const title = (req.body && req.body.title) || '';
+    if (typeof title !== 'string' || title.trim().length === 0) {
+      return res.status(400).json({ error: 'title is required' });
+    }
+    const out = await pool.query(
+      'INSERT INTO tasks (title) VALUES ($1) RETURNING id, title, done, created_at',
+      [title.trim().slice(0, 200)],
+    );
+    await invalidateCache();
+    return res.status(201).json(out.rows[0]);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.patch('/api/tasks/:id', async (req, res, next) => {
+  try {
+    const done = Boolean(req.body && req.body.done);
+    const out = await pool.query(
+      'UPDATE tasks SET done = $2 WHERE id = $1 RETURNING id, title, done, created_at',
+      [req.params.id, done],
+    );
+    if (out.rowCount === 0) return res.status(404).json({ error: 'task not found' });
+    await invalidateCache();
+    return res.json(out.rows[0]);
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.delete('/api/tasks/:id', async (req, res, next) => {
+  try {
+    const out = await pool.query('DELETE FROM tasks WHERE id = $1 RETURNING id', [req.params.id]);
+    if (out.rowCount === 0) return res.status(404).json({ error: 'task not found' });
+    await invalidateCache();
+    return res.status(204).end();
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// CPU-bound endpoint. The load test hits this so the HPA has real CPU to react to.
+function fib(n) {
+  if (n < 2) return n;
+  return fib(n - 1) + fib(n - 2);
+}
+
+app.get('/api/fib', (req, res) => {
+  const n = Math.min(Math.max(parseInt(req.query.n, 10) || 30, 1), 35);
+  const started = process.hrtime.bigint();
+  const value = fib(n);
+  const ms = Number(process.hrtime.bigint() - started) / 1e6;
+  res.json({ n, value, computeMs: Math.round(ms) });
+});
+
+app.use((req, res) => res.status(404).json({ error: 'not found' }));
+
+app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  console.error(JSON.stringify({ level: 'error', msg: 'request failed', path: req.path, error: err.message }));
+  res.status(500).json({ error: 'internal error' });
+});
+
+let shuttingDown = false;
+const server = app.listen(PORT, () => {
+  console.log(JSON.stringify({ level: 'info', msg: 'api listening', port: PORT }));
+});
+
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(JSON.stringify({ level: 'info', msg: 'shutting down', signal }));
+  server.close(async () => {
+    try { await pool.end(); } catch (err) { /* ignore */ }
+    try { if (redis.isOpen) await redis.quit(); } catch (err) { /* ignore */ }
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 15000).unref();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+(async () => {
+  try {
+    await waitForDependencies();
+    await migrate();
+    console.log(JSON.stringify({ level: 'info', msg: 'schema ready' }));
+  } catch (err) {
+    console.error(JSON.stringify({ level: 'error', msg: 'startup failed', error: err.message }));
+    process.exit(1);
+  }
+})();

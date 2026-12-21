@@ -1,0 +1,15 @@
+{
+  "name": "orderflow-api",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Tasks API: stores tasks in PostgreSQL and caches the list in Redis",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "pg": "^8.13.1",
+    "redis": "^4.7.0"
+  }
+}
