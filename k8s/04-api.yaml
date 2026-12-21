@@ -62,7 +62,7 @@ spec:
               app: api
       containers:
         - name: api
-          image: ghcr.io/ahmedbahaa244/k8s-gitops-platform/api:v1
+          image: ghcr.io/ahmedbahaa244/k8s-gitops-platform/api:e3ec137
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

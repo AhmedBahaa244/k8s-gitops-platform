@@ -54,7 +54,7 @@ spec:
               app: frontend
       containers:
         - name: frontend
-          image: ghcr.io/ahmedbahaa244/k8s-gitops-platform/frontend:v1
+          image: ghcr.io/ahmedbahaa244/k8s-gitops-platform/frontend:e3ec137
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
