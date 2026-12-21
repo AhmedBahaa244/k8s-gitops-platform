@@ -35,19 +35,23 @@ async function migrate() {
   `);
 }
 
-async function waitForDependencies(attempts = 60, delayMs = 2000) {
-  for (let i = 1; i <= attempts; i += 1) {
+// Retries forever and stays unready while a dependency is down. Exiting would
+// turn a database restart into a crash loop, and readiness is what should take
+// this pod out of the Service, not a restart.
+async function waitForDependencies(delayMs = 2000) {
+  for (let attempt = 1; ; attempt += 1) {
     try {
       await pool.query('SELECT 1');
       if (!redis.isOpen) await redis.connect();
       await redis.ping();
       return;
     } catch (err) {
-      console.log(JSON.stringify({ level: 'warn', msg: 'dependency not ready', attempt: i, error: err.message }));
+      if (attempt === 1 || attempt % 15 === 0) {
+        console.log(JSON.stringify({ level: 'warn', msg: 'dependency not ready, still trying', attempt, error: err.message }));
+      }
       await new Promise((r) => setTimeout(r, delayMs));
     }
   }
-  throw new Error('dependencies did not become reachable in time');
 }
 
 async function invalidateCache() {

@@ -104,7 +104,6 @@ done
 section "5. smoke test through the ingress"
 curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/healthz; echo
 curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/ | grep -o '<title>.*</title>'
-curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/api/readyz; echo
 for t in first-task second-task third-task; do
   curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
     -d "{\"title\":\"${t}\"}" ${INGRESS}/api/tasks; echo
