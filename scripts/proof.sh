@@ -211,14 +211,20 @@ run_busybox finished-pod 'true'
 "${KUBECTL[@]}" -n "$NAMESPACE" get pod finished-pod >/dev/null 2>&1 && fail "the janitor did not delete the finished pod"
 JAN="system:serviceaccount:${NAMESPACE}:janitor"
 APP="system:serviceaccount:${NAMESPACE}:api"
-echo -n "janitor delete pods:        "; "${KUBECTL[@]}" auth can-i delete pods --as="$JAN" -n "$NAMESPACE"
-echo -n "janitor delete deployments: "; "${KUBECTL[@]}" auth can-i delete deployments --as="$JAN" -n "$NAMESPACE" || true
-echo -n "janitor get secrets:        "; "${KUBECTL[@]}" auth can-i get secrets --as="$JAN" -n "$NAMESPACE" || true
-echo -n "api list pods:              "; "${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" || true
-"${KUBECTL[@]}" auth can-i delete pods --as="$JAN" -n "$NAMESPACE" | grep -qx yes || fail "the janitor cannot delete pods"
-"${KUBECTL[@]}" auth can-i delete deployments --as="$JAN" -n "$NAMESPACE" | grep -qx no || fail "the janitor can delete deployments, the Role is too wide"
-"${KUBECTL[@]}" auth can-i get secrets --as="$JAN" -n "$NAMESPACE" | grep -qx no || fail "the janitor can read secrets"
-"${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" | grep -qx no || fail "the API service account has permissions it does not need"
+# kubectl auth can-i exits 1 when the answer is no, so the answer is captured
+# first; piping it would trip pipefail and fail on the correct answer.
+can_i() {
+  local verb="$1" resource="$2" who="$3"
+  "${KUBECTL[@]}" auth can-i "$verb" "$resource" --as="$who" -n "$NAMESPACE" 2>/dev/null || true
+}
+echo "janitor delete pods:        $(can_i delete pods "$JAN")"
+echo "janitor delete deployments: $(can_i delete deployments "$JAN")"
+echo "janitor get secrets:        $(can_i get secrets "$JAN")"
+echo "api list pods:              $(can_i list pods "$APP")"
+[ "$(can_i delete pods "$JAN")" = "yes" ] || fail "the janitor cannot delete pods"
+[ "$(can_i delete deployments "$JAN")" = "no" ] || fail "the janitor can delete deployments, the Role is too wide"
+[ "$(can_i get secrets "$JAN")" = "no" ] || fail "the janitor can read secrets"
+[ "$(can_i list pods "$APP")" = "no" ] || fail "the API service account has permissions it does not need"
 ok "the janitor deleted a finished pod and is denied deployments and secrets; the API identity has no permissions"
 
 section "12. proof: backup and restore actually restore"
