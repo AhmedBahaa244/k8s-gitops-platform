@@ -69,3 +69,4 @@ spec:
             - name: backups
               persistentVolumeClaim:
                 claimName: backups
+{{- end }}
