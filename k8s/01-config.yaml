@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  namespace: orderflow
+data:
+  CACHE_TTL_SECONDS: "30"
+  POSTGRES_DB: orderflow
+  POSTGRES_USER: orderflow
+  REDIS_HOST: redis
+  REDIS_PORT: "6379"
