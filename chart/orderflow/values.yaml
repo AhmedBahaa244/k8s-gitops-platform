@@ -4,12 +4,12 @@
 images:
   api:
     repository: ghcr.io/ahmedbahaa244/k8s-gitops-platform/api
-    tag: "e3ec137"
+    tag: "4bfcaa5"
     digest: ""
     pullPolicy: IfNotPresent
   frontend:
     repository: ghcr.io/ahmedbahaa244/k8s-gitops-platform/frontend
-    tag: "e3ec137"
+    tag: "4bfcaa5"
     digest: ""
     pullPolicy: IfNotPresent
   # Third-party images are pinned by digest: a tag can point somewhere else
