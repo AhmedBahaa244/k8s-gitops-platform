@@ -21,6 +21,21 @@ section() { printf '\n\n########## %s ##########\n' "$*"; }
 ok() { printf '\n[PASS] %s\n' "$*"; }
 fail() { printf '\n[FAIL] %s\n' "$*"; exit 1; }
 
+# The namespace enforces Pod Security restricted, so a plain `kubectl run` is
+# rejected at admission. This creates a throwaway busybox pod that satisfies it.
+run_busybox() {
+  local name="$1" cmd="$2" overrides
+  overrides=$(jq -nc --arg name "$name" --arg cmd "$cmd" '{
+    spec: {
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: "RuntimeDefault"}},
+      containers: [{
+        name: $name, image: "busybox:1.36", command: ["sh", "-c"], args: [$cmd],
+        securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
+      }]
+    }}')
+  "${KUBECTL[@]}" -n "$NAMESPACE" run "$name" --image=busybox:1.36 --restart=Never --overrides="$overrides"
+}
+
 section "0. environment"
 date -u
 kind version
@@ -142,8 +157,7 @@ ok "same pod, same moment: the API accepted the connection and PostgreSQL refuse
 
 section "9. proof: the HPA scales the API under CPU load"
 "${KUBECTL[@]}" -n "$NAMESPACE" get hpa
-"${KUBECTL[@]}" -n "$NAMESPACE" run loadgen --image=busybox:1.36 --restart=Never \
-  --command -- sh -c 'for i in 1 2 3 4; do (while true; do wget -q -O /dev/null "http://api/api/fib?n=32"; done) & done; wait'
+run_busybox loadgen 'for i in 1 2 3 4; do (while true; do wget -q -O /dev/null "http://api/api/fib?n=32"; done) & done; wait'
 for i in $(seq 1 20); do
   sleep 15
   REPLICAS=$("${KUBECTL[@]}" -n "$NAMESPACE" get deploy api -o jsonpath='{.status.readyReplicas}')
@@ -170,7 +184,7 @@ echo "post-rollback /healthz: $CODE"
 ok "the bad image stalled the rollout, the rollback restored the previous version and the API is healthy"
 
 section "11. proof: RBAC - the janitor may delete pods and nothing else"
-"${KUBECTL[@]}" -n "$NAMESPACE" run finished-pod --image=busybox:1.36 --restart=Never --command -- true
+run_busybox finished-pod 'true'
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded pod/finished-pod --timeout=120s
 "${KUBECTL[@]}" -n "$NAMESPACE" create job janitor-manual --from=cronjob/janitor
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/janitor-manual --timeout=180s
