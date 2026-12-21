@@ -115,7 +115,9 @@ jobs:
       - name: Install Trivy
         run: |
           set -euo pipefail
-          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.58.0
+          TRIVY_VERSION=v0.77.0
+          curl -sSfL "https://github.com/aquasecurity/trivy/releases/download/${TRIVY_VERSION}/trivy_${TRIVY_VERSION#v}_Linux-64bit.tar.gz" | tar -xz -C /tmp trivy
+          sudo install /tmp/trivy /usr/local/bin/trivy
           trivy --version
 
       - name: Scan both images and keep the reports
