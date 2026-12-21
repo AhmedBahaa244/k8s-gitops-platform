@@ -9,18 +9,24 @@ The Arabic walkthrough is in [docs/guide-ar.md](docs/guide-ar.md): phase by phas
 ## What is in it
 
 ```
-k8s/00-namespace.yaml    namespace, Pod Security restricted enforced
-k8s/01-config.yaml       ConfigMap and Secret
-k8s/02-postgres.yaml     headless Service, StatefulSet, volumeClaimTemplate
-k8s/03-redis.yaml        Service and Deployment (cache, not a source of truth)
-k8s/04-api.yaml          Service and Deployment, 2 replicas, probes, resources
-k8s/05-frontend.yaml     Service and Deployment, nginx serving one page
-k8s/06-ingress.yaml      Ingress: /api to the API, / to the frontend
-k8s/07-security.yaml     ServiceAccounts, Role, RoleBinding, four NetworkPolicies
-k8s/08-scaling.yaml      HorizontalPodAutoscaler on CPU
-k8s/09-reliability.yaml  two PodDisruptionBudgets and the janitor CronJob
-k8s/10-backup.yaml       backup PVC, pg_dump CronJob, suspended restore Job
-k8s/11-policy.yaml       ResourceQuota and LimitRange
+chart/orderflow/
+  Chart.yaml             chart metadata
+  values.yaml            defaults: images, replicas, resources, autoscaling, backup
+  values-kind.yaml       the local kind overrides
+  templates/
+    configmap.yaml       app settings (the Secret is not here, see below)
+    postgres.yaml        headless Service, StatefulSet, volumeClaimTemplate
+    redis.yaml           Service and Deployment (cache, not a source of truth)
+    api.yaml             Service and Deployment, 2 replicas, probes, resources
+    frontend.yaml        Service and Deployment, nginx serving one page
+    ingress.yaml         /api to the API, / to the frontend
+    security.yaml        ServiceAccounts, Role, RoleBinding, NetworkPolicies
+    hpa.yaml             HorizontalPodAutoscaler on CPU
+    pdb.yaml             PodDisruptionBudgets
+    janitor.yaml         CronJob that deletes finished pods
+    backup.yaml          backup PVC, pg_dump CronJob, suspended restore Job
+    policy.yaml          ResourceQuota and LimitRange
+platform/namespace.yaml  the namespace, with Pod Security labels
 ```
 
 The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. Every write clears the cache, so the second read comes from Redis and the first one does not.
@@ -30,8 +36,8 @@ The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. E
 Needs Docker, kind and kubectl. No Helm.
 
 ```bash
-make lint     # validate every manifest against the Kubernetes schema
-make up       # build images, create the cluster, install add-ons, apply k8s/
+make lint     # helm lint, then validate the rendered chart against the schema
+make up       # build images, create the cluster, install add-ons, helm install
 make proof    # the checks below, transcript in docs/proof/
 make down
 ```
@@ -111,6 +117,8 @@ What the run does not prove: anything on a managed cluster, anything about TLS o
 **NetworkPolicy needs the default deny.** Without a deny-all policy in the namespace, the allow rules are decoration. With it, the API is reachable only from the ingress controller and PostgreSQL only from the API pods.
 
 **The janitor is the only thing with API permissions.** A dedicated ServiceAccount and a Role for pods and jobs in one namespace. The app pods mount no token at all. The proof checks the denials with `kubectl auth can-i`.
+
+**The chart is the source, not the cluster.** Every object comes from a template plus values, so `helm template` shows exactly what will be applied and a second environment is a values file, not a copy of the YAML.
 
 **Every pod has a ceiling.** A ResourceQuota caps the namespace and a LimitRange fills in defaults and a per-container maximum, so a pod that asks for nothing still gets measurable requests and one that asks for 2 CPUs is refused.
 

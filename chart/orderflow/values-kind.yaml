@@ -1,0 +1,10 @@
+# Overrides for a local kind cluster. The proof job layers its own image
+# coordinates on top of this with --set.
+images:
+  api:
+    pullPolicy: IfNotPresent
+  frontend:
+    pullPolicy: IfNotPresent
+
+ingress:
+  host: orderflow.local

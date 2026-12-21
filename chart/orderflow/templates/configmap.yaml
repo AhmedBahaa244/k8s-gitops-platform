@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+data:
+  CACHE_TTL_SECONDS: {{ .Values.app.cacheTtlSeconds | quote }}
+  POSTGRES_DB: {{ .Values.app.database | quote }}
+  POSTGRES_USER: {{ .Values.app.user | quote }}
+  REDIS_HOST: redis
+  REDIS_PORT: {{ .Values.redis.port | quote }}

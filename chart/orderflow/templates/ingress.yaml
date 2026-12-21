@@ -1,12 +1,14 @@
+{{- if .Values.ingress.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: orderflow
-  namespace: orderflow
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
-  ingressClassName: nginx
+  ingressClassName: {{ .Values.ingress.className }}
   rules:
-    - host: orderflow.local
+    - host: {{ .Values.ingress.host }}
       http:
         paths:
           - path: /api
@@ -23,3 +25,4 @@ spec:
                 name: frontend
                 port:
                   name: http
+{{- end }}

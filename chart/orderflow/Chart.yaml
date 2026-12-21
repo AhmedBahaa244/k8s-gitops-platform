@@ -1,0 +1,7 @@
+apiVersion: v2
+name: orderflow
+description: A tasks API, a frontend, PostgreSQL and Redis, packaged as one chart
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.29.0-0"

@@ -29,23 +29,23 @@ Two processes, one database. The API accepts work; the worker does it. They scal
 
 | Template | Why it exists |
 |---|---|
-| `api-deployment.yaml` | RollingUpdate with `maxUnavailable: 0`, topology spread across nodes, probes, non-root, read-only rootfs. |
-| `worker-deployment.yaml` | Same hardening. Only the metrics port is exposed. |
-| `postgres-statefulset.yaml` | StatefulSet because it needs a stable identity and its own volume. `PGDATA` points into the PVC; `pg_isready` drives both probes. |
-| `hpa.yaml` | CPU target 60% of request, fast scale up, 120 second scale-down window so it does not flap. |
-| `pdb.yaml` | `minAvailable: 1` stops a node drain taking every API replica at once. |
-| `networkpolicy.yaml` | Default-deny ingress, then explicit allows. Without the default-deny the allows are decoration. |
-| `janitor-cronjob.yaml` | Deletes finished pods every 15 minutes. The only workload that calls the Kubernetes API. |
-| `janitor-rbac.yaml` | Its ServiceAccount, a Role for pods and jobs only, and the binding. |
-| `secret.yaml` | Postgres password and the assembled `DATABASE_URL`. Lab-grade, see the README. |
+| `templates/api.yaml` | RollingUpdate with `maxUnavailable: 0`, topology spread across nodes, probes, non-root, read-only rootfs. |
+| `templates/redis.yaml` | Same hardening. Only the metrics port is exposed. |
+| `templates/postgres.yaml` | StatefulSet because it needs a stable identity and its own volume. `PGDATA` points into the PVC; `pg_isready` drives both probes. |
+| `templates/hpa.yaml` | CPU target 60% of request, fast scale up, 120 second scale-down window so it does not flap. |
+| `templates/pdb.yaml` | `minAvailable: 1` stops a node drain taking every API replica at once. |
+| `templates/security.yaml` | Default-deny ingress, then explicit allows. Without the default-deny the allows are decoration. |
+| `templates/janitor.yaml` | Deletes finished pods every 15 minutes. The only workload that calls the Kubernetes API. |
+| `templates/security.yaml` | Its ServiceAccount, a Role for pods and jobs only, and the binding. |
+| `values.yaml` | Everything an environment changes: images, replicas, resources, autoscaling, backup schedule. |
 
-Values are the only place environments differ.
+Values are the only place environments differ: `values.yaml` for defaults, `values-kind.yaml` for the local cluster. The Secret is not a template; `scripts/create-secret.sh` creates it.
 
 ## 3. The cluster (`platform/`)
 
-`kind-config.yaml` creates one control plane and two workers. Two workers matter: the API spreads across nodes, so replacing a pod is a real scheduling event.
+`platform/kind-config.yaml` creates one control plane and two workers. Two workers matter: the API spreads across nodes, so replacing a pod is a real scheduling event.
 
-`namespace.yaml` labels the namespace `pod-security.kubernetes.io/enforce: restricted`. A pod that runs as root, keeps capabilities or has no seccomp profile is rejected at admission.
+`platform/namespace.yaml` labels the namespace `pod-security.kubernetes.io/enforce: restricted`. A pod that runs as root, keeps capabilities or has no seccomp profile is rejected at admission.
 
 ## 4. The proof (`scripts/proof.sh`)
 
@@ -53,8 +53,8 @@ Builds the images, creates the cluster, installs metrics-server and ingress-ngin
 
 ## 5. The pipeline (`.github/workflows/ci.yml`)
 
-1. **validate** - `helm lint --strict`, render the chart, validate every object against the Kubernetes API schema with kubeconform, check the JavaScript and shell syntax.
-2. **proof** - build the images, create the three-node cluster, install the chart and run the six checks above. The transcript is uploaded as an artifact and printed in the job summary.
+1. **validate** - `helm lint --strict`, render the chart, validate every object against the Kubernetes API schema with kubeconform, check that no Secret is committed, and check the JavaScript and shell syntax.
+2. **proof** - build the images, create the three-node cluster, install the chart with Helm and run the checks above. The transcript is uploaded as an artifact and printed in the job summary.
 3. **publish** - on `main` only: build and push the images to GHCR tagged with the commit SHA, then commit the new tag into `chart/orderflow/values.yaml`.
 
 ## 6. How to check it yourself

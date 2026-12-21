@@ -14,6 +14,7 @@ permissions:
   contents: read
 
 env:
+  HELM_VERSION: v4.3.3
   KIND_VERSION: v0.33.0
   KUBECTL_VERSION: v1.33.4
   KUBECONFORM_VERSION: v0.8.0
@@ -25,17 +26,27 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - name: Install kubeconform
+      - name: Install helm and kubeconform
         run: |
           set -euo pipefail
+          curl -sSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+          sudo install /tmp/linux-amd64/helm /usr/local/bin/helm
           curl -sSL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" | tar -xz -C /tmp
           sudo install /tmp/kubeconform /usr/local/bin/kubeconform
-      - name: Validate every manifest against the Kubernetes schema
-        run: kubeconform -strict -summary -kubernetes-version 1.33.0 k8s/*.yaml
+          helm version --short
+
+      - name: helm lint
+        run: helm lint chart/orderflow --strict
+
+      - name: Render the chart and validate it against the Kubernetes schema
+        run: |
+          set -euo pipefail
+          helm template orderflow chart/orderflow --namespace orderflow -f chart/orderflow/values-kind.yaml > /tmp/rendered.yaml
+          kubeconform -strict -summary -kubernetes-version 1.33.0 /tmp/rendered.yaml
       - name: No Secret manifests in git
         run: |
           set -euo pipefail
-          if grep -rn "kind: Secret" k8s/ ; then
+          if grep -rn "kind: Secret" chart/ platform/ ; then
             echo "A Secret manifest is in the repository. Create it with scripts/create-secret.sh instead."
             exit 1
           fi
@@ -104,11 +115,19 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_SHA::7}"
-          sed -i -E "s|(ghcr.io/ahmedbahaa244/k8s-gitops-platform/api:).*|\1${TAG}|" k8s/04-api.yaml
-          sed -i -E "s|(ghcr.io/ahmedbahaa244/k8s-gitops-platform/frontend:).*|\1${TAG}|" k8s/05-frontend.yaml
+          python3 - "${TAG}" <<'PY'
+          import re, sys
+          tag = sys.argv[1]
+          path = "chart/orderflow/values.yaml"
+          s = open(path).read()
+          s = re.sub(r'(  api:\n    repository: [^\n]+\n    tag: ")[^"]+(")', r'\g<1>' + tag + r'\g<2>', s, count=1)
+          s = re.sub(r'(  frontend:\n    repository: [^\n]+\n    tag: ")[^"]+(")', r'\g<1>' + tag + r'\g<2>', s, count=1)
+          open(path, "w").write(s)
+          PY
+          grep -n 'tag:' chart/orderflow/values.yaml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add k8s/04-api.yaml k8s/05-frontend.yaml
+          git add chart/orderflow/values.yaml
           if git diff --cached --quiet; then
             echo "tags already current"
           else

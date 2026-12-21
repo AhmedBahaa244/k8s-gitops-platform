@@ -1,32 +1,12 @@
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: api
-  namespace: orderflow
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      app: api
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: frontend
-  namespace: orderflow
-spec:
-  minAvailable: 1
-  selector:
-    matchLabels:
-      app: frontend
----
+{{- if .Values.janitor.enabled }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: janitor
-  namespace: orderflow
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
-  schedule: "*/15 * * * *"
+  schedule: {{ .Values.janitor.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 1
@@ -49,7 +29,8 @@ spec:
               type: RuntimeDefault
           containers:
             - name: kubectl
-              image: registry.k8s.io/kubectl:v1.33.4@sha256:261a9ed843eb68e3d50da132245e2221d75ca19504130e47bd32788c0ff339a0
+              image: {{ include "orderflow.image" .Values.images.kubectl }}
+              imagePullPolicy: {{ .Values.images.kubectl.pullPolicy }}
               command: ["kubectl"]
               args:
                 - delete
@@ -71,15 +52,12 @@ spec:
                 capabilities:
                   drop: ["ALL"]
               resources:
-                requests:
-                  cpu: 10m
-                  memory: 32Mi
-                limits:
-                  cpu: 100m
-                  memory: 64Mi
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {cpu: 100m, memory: 64Mi}
               volumeMounts:
                 - name: tmp
                   mountPath: /tmp
           volumes:
             - name: tmp
               emptyDir: {}
+{{- end }}

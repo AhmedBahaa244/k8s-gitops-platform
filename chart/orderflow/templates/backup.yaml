@@ -1,21 +1,24 @@
+{{- if .Values.backup.enabled }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: backups
-  namespace: orderflow
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
   accessModes: ["ReadWriteOnce"]
   resources:
     requests:
-      storage: 1Gi
+      storage: {{ .Values.backup.storage }}
 ---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: db-backup
-  namespace: orderflow
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
-  schedule: "0 2 * * *"
+  schedule: {{ .Values.backup.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 2
@@ -38,7 +41,8 @@ spec:
               type: RuntimeDefault
           containers:
             - name: pg-dump
-              image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+              image: {{ include "orderflow.image" .Values.images.postgres }}
+              imagePullPolicy: {{ .Values.images.postgres.pullPolicy }}
               command: ["/bin/sh", "-c"]
               args:
                 - |
@@ -56,12 +60,8 @@ spec:
                 capabilities:
                   drop: ["ALL"]
               resources:
-                requests:
-                  cpu: 50m
-                  memory: 64Mi
-                limits:
-                  cpu: 300m
-                  memory: 256Mi
+                requests: {cpu: 50m, memory: 64Mi}
+                limits: {cpu: 300m, memory: 256Mi}
               volumeMounts:
                 - name: backups
                   mountPath: /backup
@@ -74,10 +74,11 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: db-restore
-  namespace: orderflow
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
-  # Suspended on purpose: this Job is the restore procedure, run by hand when
-  # it is needed. Applying the manifests must never restore anything.
+  # Suspended on purpose: this Job is the restore procedure, run by hand when it
+  # is needed. Installing the chart must never restore anything.
   suspend: true
   backoffLimit: 0
   ttlSecondsAfterFinished: 3600
@@ -96,7 +97,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: pg-restore
-          image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+          image: {{ include "orderflow.image" .Values.images.postgres }}
+          imagePullPolicy: {{ .Values.images.postgres.pullPolicy }}
           command: ["/bin/sh", "-c"]
           args:
             - |
@@ -116,12 +118,8 @@ spec:
             capabilities:
               drop: ["ALL"]
           resources:
-            requests:
-              cpu: 50m
-              memory: 64Mi
-            limits:
-              cpu: 300m
-              memory: 256Mi
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 300m, memory: 256Mi}
           volumeMounts:
             - name: backups
               mountPath: /backup
@@ -129,3 +127,4 @@ spec:
         - name: backups
           persistentVolumeClaim:
             claimName: backups
+{{- end }}

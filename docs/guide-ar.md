@@ -13,21 +13,23 @@
 
 الطلب بيجي من بره كده: المتصفح → ingress-nginx → (مسار `/api` → خدمة `api`) أو (مسار `/` → خدمة `frontend`) → البود المناسب.
 
-الملفات في `k8s/` مرقمة بالترتيب اللي المفروض تتطبق بيه:
+> **تحديث (المرحلة 2):** الملفات اللي كانت في `k8s/` بقت جوه Helm chart في `chart/orderflow/templates/`، وبنفس الأسماء والترتيب. الشرح تحت لسه صح، بس المسارات اتغيّرت، والفرق بين الـ YAML العادي والـ chart مشروح في `docs/phase-2-helm-ar.md`.
+
+الملفات (دلوقتي جوه الـ chart) بالترتيب اللي المفروض تتطبق بيه:
 
 | الملف | فيه إيه |
 |---|---|
-| `00-namespace.yaml` | الـ namespace والـ Pod Security labels |
-| `01-config.yaml` | ConfigMap و Secret |
-| `02-postgres.yaml` | Service (headless) + StatefulSet + volumeClaimTemplate |
-| `03-redis.yaml` | Service + Deployment |
-| `04-api.yaml` | Service + Deployment بتاع الـ API |
-| `05-frontend.yaml` | Service + Deployment بتاع الواجهة |
-| `06-ingress.yaml` | Ingress |
-| `07-security.yaml` | ServiceAccounts و Role و RoleBinding و NetworkPolicies |
-| `08-scaling.yaml` | HorizontalPodAutoscaler |
-| `09-reliability.yaml` | PodDisruptionBudgets و janitor CronJob |
-| `10-backup.yaml` | PVC و CronJob للباك أب و Job للاسترجاع |
+| `platform/namespace.yaml` | الـ namespace والـ Pod Security labels |
+| `templates/configmap.yaml` | ConfigMap و Secret |
+| `templates/postgres.yaml` | Service (headless) + StatefulSet + volumeClaimTemplate |
+| `templates/redis.yaml` | Service + Deployment |
+| `templates/api.yaml` | Service + Deployment بتاع الـ API |
+| `templates/frontend.yaml` | Service + Deployment بتاع الواجهة |
+| `templates/ingress.yaml` | Ingress |
+| `templates/security.yaml` | ServiceAccounts و Role و RoleBinding و NetworkPolicies |
+| `templates/hpa.yaml` | HorizontalPodAutoscaler |
+| `templates/pdb.yaml` + `templates/janitor.yaml` | PodDisruptionBudgets و janitor CronJob |
+| `templates/backup.yaml` | PVC و CronJob للباك أب و Job للاسترجاع |
 
 ---
 

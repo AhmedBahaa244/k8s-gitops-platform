@@ -3,21 +3,29 @@ NAMESPACE ?= orderflow
 IMAGE_PREFIX ?= orderflow
 IMAGE_TAG ?= dev
 
-.PHONY: help lint apply secret up proof down
+.PHONY: help lint template apply secret up proof down
 
 help:
-	@echo "make lint    validate every manifest against the Kubernetes schema"
-	@echo "make apply   kubectl apply -f k8s/ (needs a cluster)"
-	@echo "make secret  create or rotate the database Secret (never committed)"
-	@echo "make up      build images, create the kind cluster, install add-ons, apply, wait"
-	@echo "make proof   the full proof run: deploy, break things, assert the recovery"
-	@echo "make down    delete the kind cluster"
+	@echo "make lint      helm lint plus schema validation of the rendered chart"
+	@echo "make template  render the chart with the kind values"
+	@echo "make apply     helm upgrade --install into the current context"
+	@echo "make secret    create or rotate the database Secret (never committed)"
+	@echo "make up        build images, create the kind cluster, install add-ons, install the chart"
+	@echo "make proof     the full proof run: deploy, break things, assert the recovery"
+	@echo "make down      delete the kind cluster"
 
 lint:
-	kubeconform -strict -summary -kubernetes-version 1.33.0 k8s/*.yaml
+	helm lint chart/orderflow --strict
+	helm template orderflow chart/orderflow --namespace $(NAMESPACE) -f chart/orderflow/values-kind.yaml > /tmp/orderflow-rendered.yaml
+	kubeconform -strict -summary -kubernetes-version 1.33.0 /tmp/orderflow-rendered.yaml
+
+template:
+	helm template orderflow chart/orderflow --namespace $(NAMESPACE) -f chart/orderflow/values-kind.yaml
 
 apply:
-	kubectl apply -f k8s/
+	kubectl apply -f platform/namespace.yaml
+	NAMESPACE=$(NAMESPACE) ./scripts/create-secret.sh
+	helm upgrade --install orderflow chart/orderflow --namespace $(NAMESPACE) -f chart/orderflow/values-kind.yaml
 
 secret:
 	NAMESPACE=$(NAMESPACE) ./scripts/create-secret.sh

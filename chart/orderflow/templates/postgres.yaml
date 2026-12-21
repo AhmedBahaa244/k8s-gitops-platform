@@ -2,23 +2,25 @@ apiVersion: v1
 kind: Service
 metadata:
   name: postgres
-  namespace: orderflow
   labels:
     app: postgres
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
   clusterIP: None
   selector:
     app: postgres
   ports:
     - name: pg
-      port: 5432
+      port: {{ .Values.postgres.port }}
       targetPort: pg
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: postgres
-  namespace: orderflow
+  labels:
+    app: postgres
+    {{- include "orderflow.labels" . | nindent 4 }}
 spec:
   serviceName: postgres
   replicas: 1
@@ -39,10 +41,11 @@ spec:
           type: RuntimeDefault
       containers:
         - name: postgres
-          image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+          image: {{ include "orderflow.image" .Values.images.postgres }}
+          imagePullPolicy: {{ .Values.images.postgres.pullPolicy }}
           ports:
             - name: pg
-              containerPort: 5432
+              containerPort: {{ .Values.postgres.port }}
           env:
             - name: POSTGRES_DB
               valueFrom:
@@ -66,24 +69,19 @@ spec:
             capabilities:
               drop: ["ALL"]
           resources:
-            requests:
-              cpu: 100m
-              memory: 256Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
+            {{- toYaml .Values.postgres.resources | nindent 12 }}
           startupProbe:
             exec:
-              command: ["pg_isready", "-U", "orderflow", "-d", "orderflow"]
+              command: ["pg_isready", "-U", {{ .Values.app.user | quote }}, "-d", {{ .Values.app.database | quote }}]
             periodSeconds: 5
             failureThreshold: 30
           readinessProbe:
             exec:
-              command: ["pg_isready", "-U", "orderflow", "-d", "orderflow"]
+              command: ["pg_isready", "-U", {{ .Values.app.user | quote }}, "-d", {{ .Values.app.database | quote }}]
             periodSeconds: 5
           livenessProbe:
             exec:
-              command: ["pg_isready", "-U", "orderflow", "-d", "orderflow"]
+              command: ["pg_isready", "-U", {{ .Values.app.user | quote }}, "-d", {{ .Values.app.database | quote }}]
             periodSeconds: 15
           volumeMounts:
             - name: data
@@ -98,6 +96,9 @@ spec:
         name: data
       spec:
         accessModes: ["ReadWriteOnce"]
+        {{- if .Values.postgres.storageClassName }}
+        storageClassName: {{ .Values.postgres.storageClassName | quote }}
+        {{- end }}
         resources:
           requests:
-            storage: 1Gi
+            storage: {{ .Values.postgres.storage }}

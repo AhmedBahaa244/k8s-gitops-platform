@@ -1,0 +1,29 @@
+{{- if .Values.quota.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: orderflow
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+spec:
+  hard:
+    {{- toYaml .Values.quota.hard | nindent 4 }}
+{{- end }}
+{{- if .Values.limits.enabled }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: defaults
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        {{- toYaml .Values.limits.defaultRequest | nindent 8 }}
+      default:
+        {{- toYaml .Values.limits.default | nindent 8 }}
+      max:
+        {{- toYaml .Values.limits.max | nindent 8 }}
+{{- end }}

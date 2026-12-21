@@ -1,0 +1,117 @@
+# Defaults. Anything that changes between environments belongs here, not in a
+# template. The kind overrides live in values-kind.yaml.
+
+images:
+  api:
+    repository: ghcr.io/ahmedbahaa244/k8s-gitops-platform/api
+    tag: "e3ec137"
+    digest: ""
+    pullPolicy: IfNotPresent
+  frontend:
+    repository: ghcr.io/ahmedbahaa244/k8s-gitops-platform/frontend
+    tag: "e3ec137"
+    digest: ""
+    pullPolicy: IfNotPresent
+  # Third-party images are pinned by digest: a tag can point somewhere else
+  # tomorrow, a digest cannot.
+  postgres:
+    repository: postgres
+    tag: "17-alpine"
+    digest: "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
+    pullPolicy: IfNotPresent
+  redis:
+    repository: redis
+    tag: "7.4-alpine"
+    digest: "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe"
+    pullPolicy: IfNotPresent
+  kubectl:
+    repository: registry.k8s.io/kubectl
+    tag: "v1.33.4"
+    digest: "sha256:261a9ed843eb68e3d50da132245e2221d75ca19504130e47bd32788c0ff339a0"
+    pullPolicy: IfNotPresent
+  busybox:
+    repository: busybox
+    tag: "1.36"
+    digest: "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662"
+    pullPolicy: IfNotPresent
+
+api:
+  replicas: 2
+  port: 8080
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  probe:
+    startupFailureThreshold: 20
+    readinessPeriodSeconds: 5
+    livenessPeriodSeconds: 10
+
+frontend:
+  replicas: 2
+  port: 8080
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
+redis:
+  replicas: 1
+  port: 6379
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
+postgres:
+  port: 5432
+  storage: 1Gi
+  storageClassName: ""
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+app:
+  cacheTtlSeconds: 30
+  database: orderflow
+  user: orderflow
+
+ingress:
+  enabled: true
+  className: nginx
+  host: orderflow.local
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 60
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+
+janitor:
+  enabled: true
+  schedule: "*/15 * * * *"
+
+backup:
+  enabled: true
+  schedule: "0 2 * * *"
+  storage: 1Gi
+
+quota:
+  enabled: true
+  hard:
+    requests.cpu: "4"
+    requests.memory: 4Gi
+    limits.cpu: "8"
+    limits.memory: 8Gi
+    pods: "30"
+    persistentvolumeclaims: "6"
+
+limits:
+  enabled: true
+  defaultRequest: {cpu: 100m, memory: 128Mi}
+  default: {cpu: 300m, memory: 256Mi}
+  max: {cpu: "1", memory: 1Gi}

@@ -1,0 +1,14 @@
+orderflow is installed in namespace {{ .Release.Namespace }}.
+
+  frontend    http://{{ .Values.ingress.host }}/
+  api         http://{{ .Values.ingress.host }}/api/tasks
+  autoscaling {{ .Values.autoscaling.enabled }} ({{ .Values.autoscaling.minReplicas }}-{{ .Values.autoscaling.maxReplicas }} at {{ .Values.autoscaling.targetCPUUtilizationPercentage }}% CPU)
+
+The database Secret is not part of this chart. Create it first:
+
+  NAMESPACE={{ .Release.Namespace }} ./scripts/create-secret.sh
+
+Reach it through the ingress controller:
+
+  kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80
+  curl -s -H 'Host: {{ .Values.ingress.host }}' http://localhost:18080/healthz

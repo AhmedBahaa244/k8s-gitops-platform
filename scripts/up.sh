@@ -24,11 +24,18 @@ kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_
 "${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
 
-"${KUBECTL[@]}" apply -f "$ROOT/k8s/00-namespace.yaml"
+"${KUBECTL[@]}" apply -f "$ROOT/platform/namespace.yaml"
 NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" bash "$ROOT/scripts/create-secret.sh"
-"${KUBECTL[@]}" apply -f "$ROOT/k8s/"
-"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/api api="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
-"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/frontend frontend="${IMAGE_PREFIX}/frontend:${IMAGE_TAG}"
+helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/chart/orderflow" \
+  --namespace "$NAMESPACE" \
+  -f "$ROOT/chart/orderflow/values-kind.yaml" \
+  --set images.api.repository="${IMAGE_PREFIX}/api" \
+  --set images.api.tag="${IMAGE_TAG}" \
+  --set images.api.digest= \
+  --set images.frontend.repository="${IMAGE_PREFIX}/frontend" \
+  --set images.frontend.tag="${IMAGE_TAG}" \
+  --set images.frontend.digest= \
+  --wait --timeout 10m
 for d in api frontend redis; do "${KUBECTL[@]}" -n "$NAMESPACE" rollout status "deploy/$d" --timeout=300s; done
 "${KUBECTL[@]}" -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
 echo

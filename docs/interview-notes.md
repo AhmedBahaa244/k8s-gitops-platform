@@ -29,5 +29,8 @@ Because it is the only thing that calls the Kubernetes API. It gets a Role for p
 **What is not covered here?**
 Managed Kubernetes (EKS), TLS, external secret management, database backups and replication, GitOps, and a monitoring stack. The README lists them as limits instead of pretending otherwise.
 
+**Helm or plain YAML?**
+Plain YAML is what I learned the objects with, and the chart is the same objects with the environment-specific values pulled out. `helm template` renders exactly what gets applied, and the release history is what makes `helm rollback` possible.
+
 **Why is the image tag a commit SHA?**
 So the running image maps to an exact commit. `latest` makes rollbacks and audits guesswork.
