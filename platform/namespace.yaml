@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orderflow
+  labels:
+    # Pod Security Admission: the "restricted" profile is enforced, so a pod
+    # that runs as root, keeps capabilities, or lacks a seccomp profile is
+    # rejected at admission time rather than discovered in production.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

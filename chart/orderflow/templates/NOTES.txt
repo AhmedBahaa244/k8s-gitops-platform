@@ -1,0 +1,10 @@
+Orderflow is installed in namespace {{ .Release.Namespace }}.
+
+  API:        http://{{ include "orderflow.fullname" . }}-api.{{ .Release.Namespace }}.svc.cluster.local
+  Ingress:    http://{{ .Values.ingress.host }}/ (requires an ingress controller)
+  Autoscaling: {{ .Values.autoscaling.enabled }} ({{ .Values.autoscaling.minReplicas }}-{{ .Values.autoscaling.maxReplicas }} replicas at {{ .Values.autoscaling.targetCPUUtilizationPercentage }}% CPU)
+
+Smoke test:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "orderflow.fullname" . }}-api 8080:80 &
+  curl -s localhost:8080/healthz
+  curl -s -X POST localhost:8080/api/jobs -H 'content-type: application/json' -d '{"payload":"hello"}'

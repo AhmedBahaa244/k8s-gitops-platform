@@ -1,0 +1,45 @@
+{{- if .Values.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "orderflow.fullname" . }}-alerts
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+    {{- toYaml .Values.serviceMonitor.labels | nindent 4 }}
+spec:
+  groups:
+    - name: orderflow.rules
+      rules:
+        - alert: OrderflowApiDown
+          expr: |
+            sum(up{namespace="{{ .Release.Namespace }}", service=~".*-api"}) == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Orderflow API has no scrapeable endpoints"
+            description: "Prometheus has not been able to scrape any orderflow API replica for 1 minute."
+
+        - alert: OrderflowHighErrorRate
+          expr: |
+            sum(rate(orderflow_http_requests_total{namespace="{{ .Release.Namespace }}", status=~"5.."}[2m]))
+              /
+            clamp_min(sum(rate(orderflow_http_requests_total{namespace="{{ .Release.Namespace }}"}[2m])), 0.001)
+            > 0.05
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: "More than 5% of Orderflow API requests are failing"
+            description: "5xx rate is above 5% of all requests over the last 2 minutes."
+
+        - alert: OrderflowQueueBacklog
+          expr: |
+            max(orderflow_worker_queue_depth{namespace="{{ .Release.Namespace }}"}) > 50
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Orderflow job queue is backing up"
+            description: "More than 50 jobs have been queued for 5 minutes; the worker cannot keep up."
+{{- end }}

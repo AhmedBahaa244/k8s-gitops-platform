@@ -1,0 +1,38 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orderflow
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/AhmedBahaa244/k8s-gitops-platform.git
+    targetRevision: main
+    path: chart/orderflow
+    helm:
+      releaseName: orderflow
+      valueFiles:
+        - values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: orderflow
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: restricted
+        pod-security.kubernetes.io/warn: restricted
+  ignoreDifferences:
+    # The HorizontalPodAutoscaler owns the replica count. Without this, ArgoCD
+    # self-heal and the HPA fight each other and the deployment flaps.
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/replicas
