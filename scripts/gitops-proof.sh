@@ -91,6 +91,19 @@ JSON
 "${KUBECTL[@]}" -n argocd annotate application orderflow argocd.argoproj.io/refresh=normal --overwrite
 
 section "5. wait for ArgoCD to report Synced and Healthy"
+# The backup volume has to bind before the Application can be Healthy. The kind
+# StorageClass binds on first use, so a claim with nothing mounting it stays
+# Pending, and ArgoCD reads Pending as Progressing for as long as you wait. One
+# backup Job binds the volume, and it also shows the CronJob's pod spec runs
+# under what ArgoCD deployed.
+for i in $(seq 1 24); do
+  "${KUBECTL[@]}" -n "$NAMESPACE" get cronjob db-backup >/dev/null 2>&1 && break
+  sleep 5
+done
+"${KUBECTL[@]}" -n "$NAMESPACE" create job --from=cronjob/db-backup bind-backups
+"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/bind-backups --timeout=240s
+"${KUBECTL[@]}" -n "$NAMESPACE" get pvc
+
 STATUS=""
 for i in $(seq 1 40); do
   SYNC=$("${KUBECTL[@]}" -n argocd get application orderflow -o jsonpath='{.status.sync.status}' 2>/dev/null || true)

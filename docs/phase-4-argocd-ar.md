@@ -42,6 +42,10 @@ GitOps بيقلب ده: **git هو المصدر الوحيد**، والكلاس�
 
 الحاجة التانية اللي كانت هتضرب: ArgoCD بيعتبر أي `Ingress` من غير عنوان في `status.loadBalancer` حالته `Progressing`، وده بيسحب حالة التطبيق كله. في كلاستر مفيهوش load balancer الـ Ingress بيفضل `Progressing` للأبد، علشان كده بيتقفل في بيئة الاختبار دي بس.
 
+**3. الـ PVC بتاع الـ backups.** الـ StorageClass بتاع kind بيربط الـ volume أول ما pod يستخدمه (WaitForFirstConsumer)، فالـ claim بيفضل `Pending` لوحده، وArgoCD بيقرا `Pending` كـ `Progressing` ويقعد يستنى للأبد. الحل مش إننا نتجاهل الحالة؛ الحل إننا نشغّل الـ backup Job مرة واحدة، فالـ volume يتربط، وكمان بنشوف إن الـ CronJob اللي ArgoCD نشره بيشتغل فعلًا.
+
+الدرس المشترك في التلاتة: `Synced` مش معناها `Healthy`. المزامنة بتقول "الكلاستر مطابق لـ git"، والصحة بتقول "كل resource جوه التطبيق مبسوط". أول حاجة تعملها لما تلاقي `Progressing` أو `Degraded`: `kubectl -n argocd get application orderflow -o json` وشوف `.status.resources` — الـ resource اللي حالته مش `Healthy` هو الجواب.
+
 ## الأوامر
 
 ```bash
