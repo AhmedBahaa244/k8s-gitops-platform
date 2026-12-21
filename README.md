@@ -2,7 +2,7 @@
 
 A small task app on Kubernetes. A frontend, an API, PostgreSQL and Redis on a three-node kind cluster, deployed by Helm, kept in sync by ArgoCD, watched by Prometheus, served over TLS, and backed up outside the cluster.
 
-I built it because my other Kubernetes repo was only manifests that I had never applied. Here I apply them, break things on purpose, and check the recovery. The CI does the same thing on every push: six jobs, and each one fails if the thing it claims to prove did not happen.
+I built it because my other Kubernetes repo was only manifests that I had never applied. Here I apply them, break things on purpose, and check the recovery. The CI does the same thing on every push: six check jobs, and each one fails if the thing it claims to prove did not happen. A seventh job builds the images and publishes them, but only after the six are green.
 
 The Arabic walkthrough is in [docs/guide-ar.md](docs/guide-ar.md): phase by phase, why each resource exists, what happens underneath, and the interview questions it invites.
 
@@ -64,7 +64,7 @@ curl -s -H 'Host: orderflow.local' http://localhost:18080/healthz
 
 ## What the CI proves
 
-Six jobs. Each one asserts its result and exits non-zero if it did not happen.
+Six check jobs. Each one asserts its result and exits non-zero if it did not happen. The seventh job builds and publishes the images once all six are green.
 
 **Validate** lints the YAML, lints the chart, renders it, checks the rendered output against the Kubernetes schema, refuses a Secret manifest in git, and syntax-checks the scripts and the API.
 
