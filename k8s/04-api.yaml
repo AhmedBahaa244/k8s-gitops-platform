@@ -53,6 +53,13 @@ spec:
                 labelSelector:
                   matchLabels:
                     app: api
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: api
       containers:
         - name: api
           image: ghcr.io/ahmedbahaa244/k8s-gitops-platform/api:v1

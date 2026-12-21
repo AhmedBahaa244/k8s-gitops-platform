@@ -80,7 +80,7 @@ echo "controller pod is on node: $("${KUBECTL[@]}" -n ingress-nginx get pods -l 
 
 section "4. apply the manifests"
 "${KUBECTL[@]}" apply -f "$ROOT/k8s/00-namespace.yaml"
-NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" "$ROOT/scripts/create-secret.sh"
+NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" bash "$ROOT/scripts/create-secret.sh"
 "${KUBECTL[@]}" apply -f "$ROOT/k8s/"
 "${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/api api="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
 "${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/frontend frontend="${IMAGE_PREFIX}/frontend:${IMAGE_TAG}"

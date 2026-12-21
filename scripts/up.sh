@@ -25,7 +25,7 @@ kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
 
 "${KUBECTL[@]}" apply -f "$ROOT/k8s/00-namespace.yaml"
-NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" "$ROOT/scripts/create-secret.sh"
+NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" bash "$ROOT/scripts/create-secret.sh"
 "${KUBECTL[@]}" apply -f "$ROOT/k8s/"
 "${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/api api="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
 "${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/frontend frontend="${IMAGE_PREFIX}/frontend:${IMAGE_TAG}"

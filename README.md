@@ -20,6 +20,7 @@ k8s/07-security.yaml     ServiceAccounts, Role, RoleBinding, four NetworkPolicie
 k8s/08-scaling.yaml      HorizontalPodAutoscaler on CPU
 k8s/09-reliability.yaml  two PodDisruptionBudgets and the janitor CronJob
 k8s/10-backup.yaml       backup PVC, pg_dump CronJob, suspended restore Job
+k8s/11-policy.yaml       ResourceQuota and LimitRange
 ```
 
 The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. Every write clears the cache, so the second read comes from Redis and the first one does not.
@@ -105,6 +106,10 @@ What the run does not prove: anything on a managed cluster, anything about TLS o
 **NetworkPolicy needs the default deny.** Without a deny-all policy in the namespace, the allow rules are decoration. With it, the API is reachable only from the ingress controller and PostgreSQL only from the API pods.
 
 **The janitor is the only thing with API permissions.** A dedicated ServiceAccount and a Role for pods and jobs in one namespace. The app pods mount no token at all. The proof checks the denials with `kubectl auth can-i`.
+
+**Every pod has a ceiling.** A ResourceQuota caps the namespace and a LimitRange fills in defaults and a per-container maximum, so a pod that asks for nothing still gets measurable requests and one that asks for 2 CPUs is refused.
+
+**Third-party images are pinned by digest.** Tags move; digests do not. Our own images stay on a tag because CI builds them and bumps the tag in the same commit.
 
 **The HPA reads requests.** CPU utilisation is a percentage of the request (100m), so the 60% target reacts at about 60m. Padding the requests would make the autoscaler blind.
 
