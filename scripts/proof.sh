@@ -147,7 +147,7 @@ CURLPID=$!
 for i in $(seq 1 90); do
   READY=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c '^True$' || true)
   echo "ready api pods: ${READY:-0}"
-  [ "${READY:-0}" -ge 2 ] && break
+  if [ "${READY:-0}" -ge 2 ]; then break; fi
   sleep 2
 done
 wait $CURLPID
@@ -161,7 +161,7 @@ echo "tasks before: $BEFORE"
 PGPOD=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}')
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod "$PGPOD"
 "${KUBECTL[@]}" -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
-for i in $(seq 1 40); do curl -sf -H 'Host: orderflow.local' ${INGRESS}/api/readyz >/dev/null && break; sleep 3; done
+for i in $(seq 1 40); do if curl -sf -H 'Host: orderflow.local' ${INGRESS}/api/readyz >/dev/null; then break; fi; sleep 3; done
 AFTER=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks')
 echo "tasks after:  $AFTER"
 "${KUBECTL[@]}" -n "$NAMESPACE" get pvc

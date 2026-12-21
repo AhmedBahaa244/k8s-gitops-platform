@@ -54,9 +54,16 @@ section "2. install ArgoCD ${ARGO_VERSION}"
 # fails on the last-applied-configuration annotation (262144 byte limit).
 "${KUBECTL[@]}" apply --server-side --force-conflicts -n argocd \
   -f "https://raw.githubusercontent.com/argoproj/argo-cd/${ARGO_VERSION}/manifests/install.yaml"
-for d in argocd-redis argocd-repo-server argocd-server argocd-applicationset-controller argocd-notifications-controller; do
+for d in argocd-repo-server argocd-server argocd-applicationset-controller argocd-notifications-controller; do
   "${KUBECTL[@]}" -n argocd rollout status "deployment/$d" --timeout=420s || true
 done
+# redis is a single small pod on a public image, and the first pull sometimes
+# fails on the runner. One retry, then it is a real failure.
+if ! "${KUBECTL[@]}" -n argocd rollout status deployment/argocd-redis --timeout=180s; then
+  echo "argocd-redis did not start, retrying the pull once"
+  "${KUBECTL[@]}" -n argocd delete pod -l app.kubernetes.io/name=argocd-redis --ignore-not-found
+  "${KUBECTL[@]}" -n argocd rollout status deployment/argocd-redis --timeout=240s
+fi
 "${KUBECTL[@]}" -n argocd rollout status statefulset/argocd-application-controller --timeout=420s
 
 # Poll git every 30 seconds instead of the default three minutes, so the drift
@@ -96,10 +103,14 @@ section "5. wait for ArgoCD to report Synced and Healthy"
 # Pending, and ArgoCD reads Pending as Progressing for as long as you wait. One
 # backup Job binds the volume, and it also shows the CronJob's pod spec runs
 # under what ArgoCD deployed.
-for i in $(seq 1 24); do
-  "${KUBECTL[@]}" -n "$NAMESPACE" get cronjob db-backup >/dev/null 2>&1 && break
+# ArgoCD needs a few reconciliation cycles before the CronJob exists, and the
+# wait has to survive the misses instead of exiting on the first one.
+for i in $(seq 1 48); do
+  if "${KUBECTL[@]}" -n "$NAMESPACE" get cronjob db-backup >/dev/null 2>&1; then break; fi
   sleep 5
 done
+"${KUBECTL[@]}" -n "$NAMESPACE" get cronjob db-backup >/dev/null 2>&1 \
+  || fail "ArgoCD never created the db-backup CronJob"
 "${KUBECTL[@]}" -n "$NAMESPACE" create job --from=cronjob/db-backup bind-backups
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/bind-backups --timeout=240s
 "${KUBECTL[@]}" -n "$NAMESPACE" get pvc
@@ -128,7 +139,7 @@ ok "ArgoCD synced the chart from git and reports the application Healthy"
 # Healthy is only worth something if the HPA behind it has real numbers.
 for i in $(seq 1 24); do
   TARGETS=$("${KUBECTL[@]}" -n "$NAMESPACE" get hpa api -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}' 2>/dev/null || true)
-  [ -n "$TARGETS" ] && break
+  if [ -n "$TARGETS" ]; then break; fi
   sleep 5
 done
 "${KUBECTL[@]}" -n "$NAMESPACE" get hpa

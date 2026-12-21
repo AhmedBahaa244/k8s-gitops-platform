@@ -40,17 +40,26 @@ forward() { # forward <namespace> <target> <local-port> <remote-port>
   return 0
 }
 
+# Every helper swallows its own failures: a scrape that is not ready yet must
+# not take the whole script down under `set -e`, it just means "try again".
 prom_query() { # prom_query <promql> -> the raw result array
-  curl -sG --data-urlencode "query=$1" http://localhost:19090/api/v1/query | jq -c '.data.result'
+  local out=''
+  out=$(curl -sG --data-urlencode "query=$1" http://localhost:19090/api/v1/query 2>/dev/null) || true
+  if [ -z "$out" ]; then echo '[]'; return 0; fi
+  printf '%s' "$out" | jq -c '.data.result // []' 2>/dev/null || echo '[]'
 }
 
 prom_value() { # prom_value <promql> -> first sample value, empty when there is none
-  prom_query "$1" | jq -r '.[0].value[1] // empty'
+  prom_query "$1" | jq -r '.[0].value[1] // empty' 2>/dev/null || true
 }
 
 prom_rule_state() { # prom_rule_state <alertname> -> inactive | pending | firing | missing
-  curl -s http://localhost:19090/api/v1/rules \
-    | jq -r --arg n "$1" '[.data.groups[].rules[] | select(.name == $n) | .state] | first // "missing"'
+  local out=''
+  out=$(curl -s http://localhost:19090/api/v1/rules 2>/dev/null) || true
+  if [ -z "$out" ]; then echo 'missing'; return 0; fi
+  printf '%s' "$out" \
+    | jq -r --arg n "$1" '[.data.groups[].rules[] | select(.name == $n) | .state] | first // "missing"' 2>/dev/null \
+    || echo 'missing'
 }
 
 section "0. environment"
@@ -95,7 +104,7 @@ section "3. hand over the scrape config, the rules and the dashboard"
 
 forward "$MONITORING_NS" svc/monitoring-kube-prometheus-prometheus 19090 9090
 for i in $(seq 1 30); do
-  curl -sf http://localhost:19090/-/ready >/dev/null 2>&1 && break
+  if curl -sf http://localhost:19090/-/ready >/dev/null 2>&1; then break; fi
   sleep 2
 done
 curl -sf http://localhost:19090/-/ready >/dev/null || fail "the Prometheus API did not answer"
@@ -105,7 +114,7 @@ UP=""
 for i in $(seq 1 40); do
   UP=$(prom_value 'sum(up{namespace="orderflow"})')
   echo "t+$((i*5))s scraped API pods up: ${UP:-0}"
-  [ -n "$UP" ] && [ "${UP%.*}" -ge 2 ] && break
+  if [ -n "$UP" ] && [ "${UP%.*}" -ge 2 ]; then break; fi
   sleep 5
 done
 [ -n "$UP" ] && [ "${UP%.*}" -ge 2 ] || fail "Prometheus is not scraping both API pods (up=${UP:-0})"
@@ -118,8 +127,8 @@ section "5. Grafana serves the dashboard from git"
 GPASS=$("${KUBECTL[@]}" -n "$MONITORING_NS" get secret monitoring-grafana -o jsonpath='{.data.admin-password}' | base64 -d)
 forward "$MONITORING_NS" svc/monitoring-grafana 13000 80
 for i in $(seq 1 40); do
-  TITLE=$(curl -s -u "admin:${GPASS}" http://localhost:13000/api/dashboards/uid/orderflow | jq -r '.dashboard.title // empty')
-  [ -n "$TITLE" ] && break
+  TITLE=$(curl -s -u "admin:${GPASS}" http://localhost:13000/api/dashboards/uid/orderflow 2>/dev/null | jq -r '.dashboard.title // empty' 2>/dev/null) || TITLE=''
+  if [ -n "$TITLE" ]; then break; fi
   sleep 5
 done
 [ -n "${TITLE:-}" ] || fail "Grafana never loaded the dashboard from the ConfigMap"
@@ -134,11 +143,11 @@ ok "Grafana renders the dashboard and its datasource answers with live data"
 section "6. break the database and watch the alert fire"
 "${KUBECTL[@]}" -n "$NAMESPACE" scale statefulset postgres --replicas=0
 for i in $(seq 1 30); do
-  LEFT=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres --no-headers 2>/dev/null | wc -l)
-  [ "$LEFT" -eq 0 ] && break
+  LEFT=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres --no-headers 2>/dev/null | wc -l || true)
+  if [ "$LEFT" -eq 0 ]; then break; fi
   sleep 2
 done
-echo "postgres pods left: $("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres --no-headers 2>/dev/null | wc -l)"
+echo "postgres pods left: $("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres --no-headers 2>/dev/null | wc -l || true)"
 
 # The write path goes straight to the database, so every POST is a 500 now.
 # The port-forward targets a pod, not the Service: an unready pod is still the
@@ -160,7 +169,7 @@ STATE=missing
 for i in $(seq 1 40); do
   STATE=$(prom_rule_state OrderflowApiHighErrorRate)
   echo "t+$((i*5))s rule state: ${STATE}"
-  [ "$STATE" = "firing" ] && break
+  if [ "$STATE" = "firing" ]; then break; fi
   sleep 5
 done
 [ "$STATE" = "firing" ] || fail "the alert never fired (state: ${STATE})"
@@ -171,7 +180,7 @@ for i in $(seq 1 24); do
   NOTIFIED=$(curl -s http://localhost:19093/api/v2/alerts \
     | jq '[.[] | select(.labels.alertname == "OrderflowApiHighErrorRate" and .status.state == "active")] | length')
   echo "t+$((i*5))s alerts in Alertmanager: ${NOTIFIED}"
-  [ "${NOTIFIED:-0}" -ge 1 ] && break
+  if [ "${NOTIFIED:-0}" -ge 1 ]; then break; fi
   sleep 5
 done
 [ "${NOTIFIED:-0}" -ge 1 ] || fail "the alert fired in Prometheus but never reached Alertmanager"
@@ -185,7 +194,7 @@ STATE=firing
 for i in $(seq 1 48); do
   STATE=$(prom_rule_state OrderflowApiHighErrorRate)
   echo "t+$((i*5))s rule state: ${STATE}"
-  [ "$STATE" = "inactive" ] && break
+  if [ "$STATE" = "inactive" ]; then break; fi
   sleep 5
 done
 [ "$STATE" = "inactive" ] || fail "the alert did not resolve after the database came back (state: ${STATE})"
