@@ -56,4 +56,3 @@ spec:
           persistentVolumeClaim:
             claimName: backups
 {{- end }}
-{{- end }}
