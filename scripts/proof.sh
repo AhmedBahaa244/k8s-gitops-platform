@@ -103,7 +103,16 @@ RESULT_FILE=$(mktemp)
   echo "requests during replacement: ok=${okc} failed=${failed}" | tee "$RESULT_FILE" ) &
 CURLPID=$!
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod "$VICTIM" --wait=false
-"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app=api --timeout=180s
+
+# Poll for two Ready pods instead of `kubectl wait` with a label selector:
+# the selector also catches pods from the old ReplicaSet that are being deleted,
+# and wait fails with NotFound when one of them disappears mid-watch.
+for i in $(seq 1 90); do
+  READY=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c '^True$' || true)
+  echo "ready api pods: ${READY:-0}"
+  [ "${READY:-0}" -ge 2 ] && break
+  sleep 2
+done
 wait $CURLPID
 "${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o wide
 grep -qE 'failed=[1-9]' "$RESULT_FILE" && fail "the API dropped requests while a replica was replaced"
@@ -114,7 +123,7 @@ BEFORE=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U or
 echo "tasks before: $BEFORE"
 PGPOD=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}')
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod "$PGPOD"
-"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app=postgres --timeout=300s
+"${KUBECTL[@]}" -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
 for i in $(seq 1 40); do curl -sf -H 'Host: orderflow.local' ${INGRESS}/api/readyz >/dev/null && break; sleep 3; done
 AFTER=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks')
 echo "tasks after:  $AFTER"

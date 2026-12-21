@@ -1,41 +1,59 @@
 # orderflow
 
-A small job platform on Kubernetes. You post a job to an HTTP API, a worker picks it up and hashes it, and the result goes back into Postgres. It runs on a three-node kind cluster and is installed with Helm.
+A small task app on Kubernetes, written as plain YAML. A frontend, an API, PostgreSQL and Redis, deployed on a three-node kind cluster.
 
-I built it because my other Kubernetes repo was only manifests and I had never actually run them. This one I run, break and fix, and the CI job does the same thing on every push.
+I built it because my other Kubernetes repo was only manifests that I had never applied. Here I apply them, break things on purpose, and check the recovery. The CI job does the same thing on every push, and it fails if any of the checks below does not actually happen.
 
-## What it does
+The Arabic walkthrough is in [docs/guide-ar.md](docs/guide-ar.md): phase by phase, why each resource exists, what happens underneath, and the interview questions it invites.
 
-- `api` - Express service. Accepts jobs, serves results, exposes `/healthz`, `/readyz` and Prometheus metrics.
-- `worker` - polls Postgres for queued jobs with `FOR UPDATE SKIP LOCKED`, hashes them, writes the result back.
-- `postgres` - StatefulSet with a PersistentVolumeClaim.
-- `chart/orderflow` - the Helm chart: two Deployments, the StatefulSet, Services, Ingress, HPA, PodDisruptionBudget, NetworkPolicies, and a janitor CronJob with its own ServiceAccount and Role.
-- `platform/` - the kind cluster definition and the namespace, with Pod Security `restricted` enforced.
-- `scripts/` - `up.sh`, `proof.sh`, `down.sh`.
+## What is in it
+
+```
+k8s/00-namespace.yaml    namespace, Pod Security restricted enforced
+k8s/01-config.yaml       ConfigMap and Secret
+k8s/02-postgres.yaml     headless Service, StatefulSet, volumeClaimTemplate
+k8s/03-redis.yaml        Service and Deployment (cache, not a source of truth)
+k8s/04-api.yaml          Service and Deployment, 2 replicas, probes, resources
+k8s/05-frontend.yaml     Service and Deployment, nginx serving one page
+k8s/06-ingress.yaml      Ingress: /api to the API, / to the frontend
+k8s/07-security.yaml     ServiceAccounts, Role, RoleBinding, four NetworkPolicies
+k8s/08-scaling.yaml      HorizontalPodAutoscaler on CPU
+k8s/09-reliability.yaml  two PodDisruptionBudgets and the janitor CronJob
+k8s/10-backup.yaml       backup PVC, pg_dump CronJob, suspended restore Job
+```
+
+The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. Every write clears the cache, so the second read comes from Redis and the first one does not.
 
 ## Running it
 
-Needs Docker, kind, kubectl and helm.
+Needs Docker, kind and kubectl. No Helm.
 
-```
-make up       # build images, create the cluster, install metrics-server and ingress-nginx, then the chart
-curl -s -H 'Host: orderflow.local' http://localhost/healthz
-make proof    # the run that produces docs/proof/*.log
+```bash
+make lint     # validate every manifest against the Kubernetes schema
+make up       # build images, create the cluster, install add-ons, apply k8s/
+make proof    # the checks below, transcript in docs/proof/
 make down
 ```
 
-It costs nothing. kind runs on your machine, and in CI it runs on a free GitHub runner.
+The kind port mapping from host port 80 does not answer in every environment, so after `make up` reach it through the controller:
 
-## What I tested
+```bash
+kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80 &
+curl -s -H 'Host: orderflow.local' http://localhost:18080/healthz
+```
 
-The proof run is not a list of commands that should work. Each step checks the result and fails the job if it did not happen:
+## What the proof run checks
 
-1. kill an API pod while a loop of requests runs through the ingress, and count failures
-2. delete the Postgres pod and check the job rows are still there afterwards
-3. run a pod in another namespace and check it can reach the API but not Postgres
-4. drive CPU load and check the HPA scales the API past two replicas
-5. deploy an image tag that does not exist, check the rollout stalls, roll back, check the API is healthy
-6. run the janitor and check it deletes a finished pod, then check it is denied deployments and secrets
+Each step asserts the result and exits non-zero if it did not happen.
+
+1. the frontend serves, the API writes to PostgreSQL, and the second read comes from Redis
+2. kill an API pod while a request loop runs through the Ingress, and count the failures
+3. delete the PostgreSQL pod and check the task rows are still there afterwards, on the same PVC
+4. one test pod in another namespace: the API accepts the connection, PostgreSQL refuses it
+5. CPU load, and the HPA scales the API past two replicas
+6. deploy an image tag that does not exist, the rollout stalls, roll it back, the API is healthy
+7. the janitor deletes a finished pod, and is denied deployments and secrets; the API identity has no permissions at all
+8. run the backup CronJob, truncate the table, run the restore Job, and check the row comes back
 
 <!-- PROOF:START -->
 The proof run has not finished yet. When it does, the transcript and the link to the run go here.
@@ -43,36 +61,27 @@ The proof run has not finished yet. When it does, the transcript and the link to
 
 ## Things worth knowing
 
-**The HPA reads requests, not limits.** CPU utilisation is a percentage of the container request (100m), so a target of 60% means a replica scales when it is using about 60m. If the requests were padded the autoscaler would never react.
+**StatefulSet for PostgreSQL, Deployment for everything else.** The database needs a stable name and its own volume that survives rescheduling. `volumeClaimTemplates` creates `data-postgres-0` and the pod comes back attached to it.
 
-**`maxUnavailable: 0` on the API rollout.** A new pod has to pass readiness before an old one is removed. Slower rollouts, no dropped requests.
+**Liveness is not readiness.** `/healthz` says the process is alive. `/readyz` says PostgreSQL and Redis answer. When a dependency goes away the pods leave the Service endpoints instead of all restarting, because a restart does not fix someone else's outage.
 
-**`preStop: sleep 5` plus `terminationGracePeriodSeconds: 30`.** The endpoint is removed from the Service before the process stops accepting connections, and in-flight requests finish. That is why the pod-kill test sees zero failed requests.
+**`preStop: sleep 5` plus a 30 second grace period.** The endpoint is removed from the Service before the process stops listening, so a killed pod does not drop requests. The proof counts the failures instead of assuming.
 
-**Pod Security `restricted` on the namespace.** Both workloads run as uid 10001, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`. If I break that, the pod is rejected at admission instead of failing quietly later.
+**NetworkPolicy needs the default deny.** Without a deny-all policy in the namespace, the allow rules are decoration. With it, the API is reachable only from the ingress controller and PostgreSQL only from the API pods.
 
-**The janitor is the only thing with API permissions.** It deletes finished pods. Its Role covers pods and jobs only, and the app pods have no permissions at all (`automountServiceAccountToken: false`). The proof run checks the denials with `kubectl auth can-i`, not by reading the YAML.
+**The janitor is the only thing with API permissions.** A dedicated ServiceAccount and a Role for pods and jobs in one namespace. The app pods mount no token at all. The proof checks the denials with `kubectl auth can-i`.
 
-**The image tag is a commit SHA.** CI builds both images, pushes them to GHCR and commits the new tag into `values.yaml`. That commit is the deployment.
+**The HPA reads requests.** CPU utilisation is a percentage of the request (100m), so the 60% target reacts at about 60m. Padding the requests would make the autoscaler blind.
+
+**The restore Job is suspended in git.** Applying the manifests must never restore anything by accident. You unpause it when you need it, and the proof does exactly that after wiping the table.
 
 ## What it does not do
 
 - No EKS or any managed control plane. kind is a real API server and real kubelets, but it is one machine pretending to be three.
 - No TLS, no external DNS, no cloud load balancer.
-- The Postgres password is a Kubernetes Secret built from a Helm value. Fine for a lab, wrong for production.
-- One Postgres instance. No replication, no backups.
+- The database password sits in a Secret in git. Fine for a lab, wrong for production.
+- One PostgreSQL instance. No replication, no point-in-time recovery.
 - No GitOps and no monitoring stack. I have not studied ArgoCD or Prometheus yet, so they are not here rather than half-done.
-- The worker does not autoscale. Replicas are set by hand, not by queue depth.
-
-## Layout
-
-```
-app/api, app/worker      the two workloads
-chart/orderflow          Helm chart
-platform/                kind config and the namespace with Pod Security labels
-scripts/                 up, proof, down
-docs/walkthrough.md      what each file does and why
-docs/interview-notes.md  questions this project invites
-```
+- Redis is a cache with no persistence. Losing it costs one extra database read.
 
 MIT
