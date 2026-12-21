@@ -62,6 +62,18 @@ section "3. cluster add-ons: metrics-server and ingress-nginx"
 "${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
 
+# The admission webhook is registered before its endpoints answer, so a chart
+# install that lands in that gap fails with "connection refused" on the Ingress.
+# A server-side dry run calls the webhook for real; when it answers, it is ready.
+for i in $(seq 1 30); do
+  if "${KUBECTL[@]}" -n ingress-nginx create ingress webhook-probe \
+      --rule="probe.local/=dummy:80" --dry-run=server >/dev/null 2>&1; then
+    echo "the ingress admission webhook answers"
+    break
+  fi
+  sleep 2
+done
+
 # The kind port mapping (host 80 -> node 80) does not answer in every
 # environment, so the tests go through a port-forward to the controller Service
 # instead: same controller, same Ingress object, one less moving part.

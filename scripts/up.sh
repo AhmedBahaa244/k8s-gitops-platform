@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Bring the whole thing up on a local kind cluster.
+# Extra arguments go to helm, e.g. --set ingress.tls.enabled=true.
 set -Eeuo pipefail
 CLUSTER_NAME="${CLUSTER_NAME:-orderflow}"
 NAMESPACE="${NAMESPACE:-orderflow}"
@@ -24,6 +25,18 @@ kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_
 "${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
 
+# The admission webhook is registered before its endpoints answer, so a chart
+# install that lands in that gap fails with "connection refused" on the Ingress.
+# A server-side dry run calls the webhook for real; when it answers, it is ready.
+for i in $(seq 1 30); do
+  if "${KUBECTL[@]}" -n ingress-nginx create ingress webhook-probe \
+      --rule="probe.local/=dummy:80" --dry-run=server >/dev/null 2>&1; then
+    echo "the ingress admission webhook answers"
+    break
+  fi
+  sleep 2
+done
+
 "${KUBECTL[@]}" apply -f "$ROOT/platform/namespace.yaml"
 NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" bash "$ROOT/scripts/create-secret.sh"
 helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/chart/orderflow" \
@@ -34,7 +47,8 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/ch
   --set images.api.digest= \
   --set images.frontend.repository="${IMAGE_PREFIX}/frontend" \
   --set images.frontend.tag="${IMAGE_TAG}" \
-  --set images.frontend.digest=
+  --set images.frontend.digest= \
+  "$@"
 
 # No --wait: it would also wait for the backup PVC to bind, and that only
 # happens when something mounts it. The rollout status checks below wait for the
