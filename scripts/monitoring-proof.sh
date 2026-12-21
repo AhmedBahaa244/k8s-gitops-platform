@@ -124,17 +124,40 @@ SERIES=$(prom_value 'count(count by (route, status) (orderflow_http_requests_tot
 ok "Prometheus scrapes ${UP%%.*} API pods and holds the API's own metrics"
 
 section "5. Grafana serves the dashboard from git"
-GPASS=$("${KUBECTL[@]}" -n "$MONITORING_NS" get secret monitoring-grafana -o jsonpath='{.data.admin-password}' | base64 -d)
+GPASS=$("${KUBECTL[@]}" -n "$MONITORING_NS" get secret monitoring-grafana -o jsonpath='{.data.admin-password}' 2>/dev/null | base64 -d 2>/dev/null || true)
+[ -n "${GPASS:-}" ] || fail "the Grafana admin password is not in the monitoring-grafana Secret"
 forward "$MONITORING_NS" svc/monitoring-grafana 13000 80
+
+# Bodies are printed on failure: guessing what Grafana answered is slower than
+# reading it, and none of it is secret.
+grafana() { # grafana <path> -> the response body
+  curl -s -u "admin:${GPASS}" "http://localhost:13000$1" 2>/dev/null || true
+}
+short() { printf '%s' "$1" | cut -c1-200; }
+
+TITLE=''
 for i in $(seq 1 40); do
-  TITLE=$(curl -s -u "admin:${GPASS}" http://localhost:13000/api/dashboards/uid/orderflow 2>/dev/null | jq -r '.dashboard.title // empty' 2>/dev/null) || TITLE=''
+  BODY=$(grafana /api/dashboards/uid/orderflow)
+  TITLE=$(printf '%s' "$BODY" | jq -r '.dashboard.title // empty' 2>/dev/null || true)
   if [ -n "$TITLE" ]; then break; fi
+  echo "t+$((i*5))s dashboard not loaded yet: $(short "$BODY")"
   sleep 5
 done
 [ -n "${TITLE:-}" ] || fail "Grafana never loaded the dashboard from the ConfigMap"
-PANELS=$(curl -s -u "admin:${GPASS}" http://localhost:13000/api/dashboards/uid/orderflow | jq -r '.dashboard.panels | length')
-DS=$(curl -s -u "admin:${GPASS}" http://localhost:13000/api/datasources | jq -r '.[0].uid')
-PROXY=$(curl -s -u "admin:${GPASS}" "http://localhost:13000/api/datasources/proxy/uid/${DS}/api/v1/query?query=orderflow_up" | jq -r '.data.result | length')
+
+DASH=$(grafana /api/dashboards/uid/orderflow)
+PANELS=$(printf '%s' "$DASH" | jq -r '.dashboard.panels | length' 2>/dev/null || echo 0)
+DS=$(grafana /api/datasources | jq -r '.[0].uid // empty' 2>/dev/null || true)
+[ -n "${DS:-}" ] || fail "Grafana has no datasource: $(short "$(grafana /api/datasources)")"
+
+PROXY=$(grafana "/api/datasources/proxy/uid/${DS}/api/v1/query?query=orderflow_up" | jq -r '.data.result | length' 2>/dev/null || echo 0)
+if [ "${PROXY:-0}" -lt 1 ]; then
+  # The legacy proxy path is deprecated; the query endpoint is the supported one.
+  PROXY=$(curl -s -u "admin:${GPASS}" -H 'content-type: application/json' -X POST \
+    -d "{\"queries\":[{\"refId\":\"A\",\"datasource\":{\"type\":\"prometheus\",\"uid\":\"${DS}\"},\"expr\":\"orderflow_up\",\"instant\":true}],\"from\":\"now-5m\",\"to\":\"now\"}" \
+    http://localhost:13000/api/ds/query 2>/dev/null \
+    | jq -r '[.results.A.frames[]?] | length' 2>/dev/null || echo 0)
+fi
 echo "dashboard: ${TITLE}, panels: ${PANELS}, datasource: ${DS}, series through Grafana: ${PROXY}"
 [ "${PANELS:-0}" -ge 3 ] || fail "the dashboard has ${PANELS} panels, expected at least 3"
 [ "${PROXY:-0}" -ge 1 ] || fail "Grafana's Prometheus datasource returned no data"
