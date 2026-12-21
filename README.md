@@ -24,7 +24,8 @@ chart/orderflow/
     hpa.yaml             HorizontalPodAutoscaler on CPU
     pdb.yaml             PodDisruptionBudgets
     janitor.yaml         CronJob that deletes finished pods
-    backup.yaml          backup PVC, pg_dump CronJob, suspended restore Job
+    backup.yaml          backup PVC and the pg_dump CronJob
+    restore-job.yaml     the restore Job, rendered on purpose, not installed
     policy.yaml          ResourceQuota and LimitRange
 platform/namespace.yaml  the namespace, with Pod Security labels
 gitops/application.yaml  the ArgoCD Application that deploys the chart from this repo
@@ -65,7 +66,7 @@ Each step asserts the result and exits non-zero if it did not happen.
 5. CPU load, and the HPA scales the API past two replicas
 6. deploy an image tag that does not exist, the rollout stalls, roll it back, the API is healthy
 7. the janitor deletes a finished pod, and is denied deployments and secrets; the API identity has no permissions at all
-8. run the backup CronJob, truncate the table, run the restore Job, and check the row comes back
+8. run the backup CronJob, truncate the table, apply the restore Job, and check the row comes back
 9. a pod that asks for no resources gets the LimitRange defaults, and a pod asking for 2 CPUs is refused
 
 <!-- PROOF:START -->
@@ -133,7 +134,7 @@ What the run does not prove: anything on a managed cluster, anything about TLS o
 
 **The HPA reads requests.** CPU utilisation is a percentage of the request (100m), so the 60% target reacts at about 60m. Padding the requests would make the autoscaler blind.
 
-**The restore Job is suspended in git.** Applying the manifests must never restore anything by accident. You unpause it when you need it, and the proof does exactly that after wiping the table.
+**The restore Job is not installed.** It lives in the chart behind `restore.enabled: false`, so a normal install never puts a restore in the cluster. You render that one file when you need it, which is also what the proof does after wiping the table. A suspended Job would have worked too, except ArgoCD reads a suspended resource as the health of the whole Application.
 
 ## What it does not do
 

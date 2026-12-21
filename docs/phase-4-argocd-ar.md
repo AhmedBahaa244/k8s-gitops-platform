@@ -44,6 +44,8 @@ GitOps بيقلب ده: **git هو المصدر الوحيد**، والكلاس�
 
 **3. الـ PVC بتاع الـ backups.** الـ StorageClass بتاع kind بيربط الـ volume أول ما pod يستخدمه (WaitForFirstConsumer)، فالـ claim بيفضل `Pending` لوحده، وArgoCD بيقرا `Pending` كـ `Progressing` ويقعد يستنى للأبد. الحل مش إننا نتجاهل الحالة؛ الحل إننا نشغّل الـ backup Job مرة واحدة، فالـ volume يتربط، وكمان بنشوف إن الـ CronJob اللي ArgoCD نشره بيشتغل فعلًا.
 
+**4. الـ restore Job المعلّق.** الـ Job ده كان `suspend: true` في الشارت، وArgoCD بيدّي الـ resource المعلّق حالة `Suspended`، والحالة دي بتسحب التطبيق كله معاها، فالأبليكيشن بيفضل `Suspended` للأبد. التغيير في التصميم: الـ Job خرج من التركيب العادي وبقى ورا `restore.enabled: false`، وبيتولّد بـ `helm template --show-only templates/restore-job.yaml` وقت الحاجة. ده أنضف من الأول: مفيش object في الكلاستر أصلًا يقدر يسترجع داتا بالغلط، مش object معلّق ممكن حد يفعّله.
+
 الدرس المشترك في التلاتة: `Synced` مش معناها `Healthy`. المزامنة بتقول "الكلاستر مطابق لـ git"، والصحة بتقول "كل resource جوه التطبيق مبسوط". أول حاجة تعملها لما تلاقي `Progressing` أو `Degraded`: `kubectl -n argocd get application orderflow -o json` وشوف `.status.resources` — الـ resource اللي حالته مش `Healthy` هو الجواب.
 
 ## الأوامر

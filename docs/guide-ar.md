@@ -222,14 +222,15 @@ kubectl -n orderflow logs job/janitor-manual
 
 ## المرحلة 13: الباك أب والاسترجاع
 
-`db-backup` CronJob بياخد `pg_dump` بصيغة custom ويحفظه على PVC اسمه `backups`. و`db-restore` Job موجود في نفس الملف لكنه `suspend: true`، يعني مش بيشتغل غير لما انت تفكّه — عشان تطبيق الملفات عمره ما يسترجع داتا بالغلط.
+`db-backup` CronJob بياخد `pg_dump` بصيغة custom ويحفظه على PVC اسمه `backups`. و`db-restore` Job موجود في الشارت بس مش في التركيب العادي (`restore.enabled: false`)؛ بيتولّد ويتطبق لما انت تحتاجه. كده مفيش أي object شغال في الكلاستر يقدر يسترجع داتا بالغلط.
 
 **الاسترجاع:**
 
 ```bash
 kubectl -n orderflow create job backup-manual --from=cronjob/db-backup
 kubectl -n orderflow logs -f job/backup-manual
-kubectl -n orderflow patch job db-restore -p '{"spec":{"suspend":false}}'
+helm template orderflow chart/orderflow -f chart/orderflow/values-kind.yaml \
+  --set restore.enabled=true --show-only templates/restore-job.yaml | kubectl apply -f -
 kubectl -n orderflow logs -f job/db-restore
 ```
 

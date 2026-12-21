@@ -91,9 +91,9 @@ helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/ch
   --set images.frontend.tag="${IMAGE_TAG}" \
   --set images.frontend.digest=
 
-# No --wait: it would also wait for the backup PVC to bind (it binds on first
-# use) and for the suspended restore Job to start (it never does). The rollout
-# status checks below wait for the things that actually have to be ready.
+# No --wait: it would also wait for the backup PVC to bind, and that only
+# happens when something mounts it. The rollout status checks below wait for the
+# things that actually have to be ready.
 for d in api frontend redis; do
   "${KUBECTL[@]}" -n "$NAMESPACE" rollout status "deploy/$d" --timeout=300s
 done
@@ -259,7 +259,11 @@ curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' 
 echo "--- wiping the table to prove the restore is what brings the rows back ---"
 "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -c 'TRUNCATE tasks RESTART IDENTITY'
 "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks'
-"${KUBECTL[@]}" -n "$NAMESPACE" patch job db-restore --type=merge -p '{"spec":{"suspend":false}}'
+# The restore Job is not installed with the chart, so render just that one file
+# and apply it. Nothing that is already running can restore anything by accident.
+helm template orderflow "$ROOT/chart/orderflow" --namespace "$NAMESPACE" \
+  -f "$ROOT/chart/orderflow/values-kind.yaml" --set restore.enabled=true \
+  --show-only templates/restore-job.yaml | "${KUBECTL[@]}" apply -f -
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/db-restore --timeout=300s
 "${KUBECTL[@]}" -n "$NAMESPACE" logs job/db-restore
 RESTORED=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc "SELECT count(*) FROM tasks WHERE title='survives-a-restore'")

@@ -1,0 +1,59 @@
+{{- if .Values.restore.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-restore
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+spec:
+  # Not part of a normal install: this file is rendered on purpose when someone
+  # needs to restore. Nothing in the cluster can restore anything by accident.
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: db-restore
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pg-restore
+          image: {{ include "orderflow.image" .Values.images.postgres }}
+          imagePullPolicy: {{ .Values.images.postgres.pullPolicy }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              ls -l /backup
+              psql "$DATABASE_URL" -c 'TRUNCATE tasks RESTART IDENTITY'
+              pg_restore --data-only --no-owner --dbname "$DATABASE_URL" /backup/latest.dump
+              psql "$DATABASE_URL" -c 'SELECT count(*) FROM tasks'
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: db-credentials
+                  key: DATABASE_URL
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 300m, memory: 256Mi}
+          volumeMounts:
+            - name: backups
+              mountPath: /backup
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: backups
+{{- end }}
+{{- end }}

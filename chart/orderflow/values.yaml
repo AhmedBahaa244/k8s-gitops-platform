@@ -107,6 +107,13 @@ backup:
   schedule: "0 2 * * *"
   storage: 1Gi
 
+# The restore Job is in the chart but not in a normal install. Rendering it on
+# purpose (helm template --show-only templates/restore-job.yaml --set
+# restore.enabled=true) is the restore procedure; nothing already running in the
+# cluster can restore anything by accident.
+restore:
+  enabled: false
+
 quota:
   enabled: true
   hard:
