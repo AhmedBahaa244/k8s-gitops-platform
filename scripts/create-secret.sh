@@ -13,7 +13,13 @@ NAMESPACE="${NAMESPACE:-orderflow}"
 CONTEXT="${CONTEXT:-kind-${CLUSTER_NAME:-orderflow}}"
 
 if [ -z "${POSTGRES_PASSWORD:-}" ]; then
-  POSTGRES_PASSWORD="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)"
+  # No pipes here on purpose: `tr </dev/urandom | head -c 24` makes head close
+  # the pipe, tr dies of SIGPIPE, and pipefail turns that into a failed run.
+  if command -v python3 >/dev/null 2>&1; then
+    POSTGRES_PASSWORD="$(python3 -c 'import secrets,string;a=string.ascii_letters+string.digits;print("".join(secrets.choice(a) for _ in range(24)))')"
+  else
+    POSTGRES_PASSWORD="$(openssl rand -hex 12)"
+  fi
 fi
 
 kubectl --context "$CONTEXT" -n "$NAMESPACE" create secret generic db-credentials \
