@@ -1,6 +1,11 @@
 # Three-node kind cluster: one control plane, two workers. Two workers matter
 # because the API deployment spreads replicas across nodes, so pod replacement
 # and rescheduling are real rather than cosmetic.
+#
+# No extraPortMappings. Mapping host ports 80 and 443 into the node made cluster
+# creation fail on a shared runner with "address already in use", and the host
+# port did not answer reliably anyway. Every test reaches the ingress controller
+# through a port-forward instead: same controller, same Ingress, no host port.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: orderflow
@@ -12,12 +17,5 @@ nodes:
         nodeRegistration:
           kubeletExtraArgs:
             node-labels: "ingress-ready=true"
-    extraPortMappings:
-      - containerPort: 80
-        hostPort: 80
-        protocol: TCP
-      - containerPort: 443
-        hostPort: 443
-        protocol: TCP
   - role: worker
   - role: worker

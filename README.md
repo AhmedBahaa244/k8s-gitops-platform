@@ -1,8 +1,8 @@
 # orderflow
 
-A small task app on Kubernetes, written as plain YAML. A frontend, an API, PostgreSQL and Redis, deployed on a three-node kind cluster.
+A small task app on Kubernetes. A frontend, an API, PostgreSQL and Redis on a three-node kind cluster, deployed by Helm, kept in sync by ArgoCD, watched by Prometheus, served over TLS, and backed up outside the cluster.
 
-I built it because my other Kubernetes repo was only manifests that I had never applied. Here I apply them, break things on purpose, and check the recovery. The CI job does the same thing on every push, and it fails if any of the checks below does not actually happen.
+I built it because my other Kubernetes repo was only manifests that I had never applied. Here I apply them, break things on purpose, and check the recovery. The CI does the same thing on every push: six jobs, and each one fails if the thing it claims to prove did not happen.
 
 The Arabic walkthrough is in [docs/guide-ar.md](docs/guide-ar.md): phase by phase, why each resource exists, what happens underneath, and the interview questions it invites.
 
@@ -27,37 +27,48 @@ chart/orderflow/
     backup.yaml          backup PVC and the pg_dump CronJob
     restore-job.yaml     the restore Job, rendered on purpose, not installed
     policy.yaml          ResourceQuota and LimitRange
+    metrics-service.yaml the Service Prometheus scrapes, readiness or not
 platform/namespace.yaml  the namespace, with Pod Security labels
+platform/monitoring/     kube-prometheus-stack values, ServiceMonitor, alert rules, dashboard
+platform/cert-manager/   the ClusterIssuer that issues the ingress certificate
 gitops/application.yaml  the ArgoCD Application that deploys the chart from this repo
+scripts/                 up, proof, gitops-proof, monitoring-proof, durability-proof, backup-offsite
 .yamllint.yaml           the YAML lint rules
-.github/workflows/ci.yml validate, prove, scan, publish
+.github/workflows/ci.yml validate, proof, scan, gitops, monitoring, durability, publish
 ```
 
 The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. Every write clears the cache, so the second read comes from Redis and the first one does not.
 
 ## Running it
 
-Needs Docker, kind and kubectl. No Helm.
+Needs Docker, kind, kubectl and Helm.
 
 ```bash
-make lint     # helm lint, then validate the rendered chart against the schema
-make up       # build images, create the cluster, install add-ons, helm install
-make proof    # the checks below, transcript in docs/proof/
+make lint              # helm lint, then validate the rendered chart against the schema
+make up                # build images, create the cluster, install add-ons, helm install
+make proof             # the checks below, transcript in docs/proof/
+make gitops-proof      # install ArgoCD, let it deploy, delete a Service by hand
+make monitoring-proof  # Prometheus, Grafana, Alertmanager, and an alert that fires
+make durability-proof  # cert-manager TLS and a backup that leaves the cluster
 make down
 ```
 
 The database Secret is not in the repository. `make up` and `make proof` call `scripts/create-secret.sh`, which generates a random password and applies it with kubectl, so the cluster holds the only copy. To rotate it, run the script again. To bring your own: `POSTGRES_PASSWORD=... ./scripts/create-secret.sh`.
 
-The kind port mapping from host port 80 does not answer in every environment, so after `make up` reach it through the controller:
+The cluster does not publish host ports; on a shared machine they are often taken. Reach the ingress controller through a port-forward instead:
 
 ```bash
 kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80 &
 curl -s -H 'Host: orderflow.local' http://localhost:18080/healthz
 ```
 
-## What the proof run checks
+## What the CI proves
 
-Each step asserts the result and exits non-zero if it did not happen.
+Six jobs. Each one asserts its result and exits non-zero if it did not happen.
+
+**Validate** lints the YAML, lints the chart, renders it, checks the rendered output against the Kubernetes schema, refuses a Secret manifest in git, and syntax-checks the scripts and the API.
+
+**Real cluster proof** builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, installs the chart, then:
 
 1. the frontend serves, the API writes to PostgreSQL, and the second read comes from Redis
 2. kill an API pod while a request loop runs through the Ingress, and count the failures
@@ -68,6 +79,14 @@ Each step asserts the result and exits non-zero if it did not happen.
 7. the janitor deletes a finished pod, and is denied deployments and secrets; the API identity has no permissions at all
 8. run the backup CronJob, truncate the table, apply the restore Job, and check the row comes back
 9. a pod that asks for no resources gets the LimitRange defaults, and a pod asking for 2 CPUs is refused
+
+**Image scan** builds both images and runs Trivy against them, and fails on a CRITICAL vulnerability that has a fix available.
+
+**GitOps proof** installs ArgoCD, hands it `gitops/application.yaml`, waits for it to report the application Synced and Healthy, checks the API ArgoCD deployed answers, then deletes the `api` Service by hand and waits for ArgoCD to put it back.
+
+**Monitoring proof** installs kube-prometheus-stack, applies the ServiceMonitor, the alert rules and the dashboard, checks Prometheus scrapes both API pods and Grafana serves the dashboard from the ConfigMap, then stops PostgreSQL, sends failing writes at an API pod, waits for `OrderflowApiHighErrorRate` to fire and reach Alertmanager, and waits for it to resolve once the database is back.
+
+**TLS and backup proof** installs cert-manager, applies the ClusterIssuer, turns TLS on for the Ingress, waits for the Certificate, and validates the served certificate with `curl --cacert`. Then it takes four dumps out of the cluster, prunes to three, and restores the newest into a database that did not exist, looking for the row it wrote before the dump.
 
 <!-- PROOF:START -->
 Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50783237647 (21 December 2026, 10:44 UTC)
@@ -134,15 +153,27 @@ What the run does not prove: anything on a managed cluster, anything about TLS o
 
 **The HPA reads requests.** CPU utilisation is a percentage of the request (100m), so the 60% target reacts at about 60m. Padding the requests would make the autoscaler blind.
 
+**The metrics Service ignores readiness.** The `api` Service drops pods that are not Ready, which is right for traffic and wrong for monitoring: a pod whose database is down stops being scraped exactly when its numbers matter. `api-metrics` sets `publishNotReadyAddresses: true`, so Prometheus keeps scraping a sick pod and the alert has something to fire on.
+
+**Two alerts, one symptom and one cause.** `OrderflowApiHighErrorRate` fires when more than a fifth of requests are 5xx. `OrderflowApiDown` fires when the scrape target itself is gone. The first is what users feel, the second is what an operator fixes. Neither filters on the `job` label the Prometheus Operator invents, because that is the usual reason a rule silently never fires.
+
+**The certificate is issued, not pasted.** The Ingress carries `cert-manager.io/cluster-issuer`, so cert-manager creates the Certificate and writes the Secret; nothing is copied by hand and renewal is not a calendar entry. The issuer is self-signed because this cluster has no public DNS to pass an ACME challenge, and the proof validates the served certificate with `--cacert` rather than trusting that a file exists.
+
+**Plain HTTP redirects.** Turning on TLS makes ingress-nginx answer HTTP with a 308 to HTTPS. The proof asserts the redirect and where it points, instead of expecting a 200 that would mean the traffic is still unencrypted.
+
+**The off-cluster dump is the one that survives.** The PVC backup protects against losing a pod. `scripts/backup-offsite.sh` protects against losing the cluster: it streams `pg_dump` out over the API server, checks the file with `pg_restore --list`, keeps the newest three, and restores the newest into a scratch database while timing it. A backup nobody restored is a hypothesis.
+
 **The restore Job is not installed.** It lives in the chart behind `restore.enabled: false`, so a normal install never puts a restore in the cluster. You render that one file when you need it, which is also what the proof does after wiping the table. A suspended Job would have worked too, except ArgoCD reads a suspended resource as the health of the whole Application.
 
 ## What it does not do
 
 - No EKS or any managed control plane. kind is a real API server and real kubelets, but it is one machine pretending to be three.
-- No TLS, no external DNS, no cloud load balancer.
+- The certificate is self-signed. There is no public DNS name and no ACME challenge here, so no browser will trust it without the CA file. Swapping the issuer for Let's Encrypt is a two-line change, but it is not proven here.
+- No external DNS and no cloud load balancer.
+- The off-cluster dump lands on the machine that runs the script, not in object storage. There is no encryption at rest, no off-site copy, and the retention is three files in a directory, not a lifecycle policy.
 - The database Secret is created by a script and lives only in the cluster. That is better than committing it, but it is still a plain Kubernetes Secret in etcd: no external secret manager, no rotation policy.
 - One PostgreSQL instance. No replication, no point-in-time recovery.
-- No monitoring stack yet. Prometheus and Grafana are the next phase.
+- One Prometheus, one Alertmanager, no long-term metric storage. Losing that pod loses the history. Alertmanager has no receiver configured: the proof reads its API, so in a real cluster this is where Slack or PagerDuty would go.
 - ArgoCD is installed into a kind cluster in CI. Nothing here runs against a real cluster with a real Git remote you control, and there is no multi-environment promotion.
 - Redis is a cache with no persistence. Losing it costs one extra database read.
 
