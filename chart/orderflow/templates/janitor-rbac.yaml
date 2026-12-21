@@ -1,0 +1,43 @@
+{{- if .Values.janitor.enabled }}
+# A separate identity for the janitor. It is allowed to delete pods and jobs in
+# this namespace and nothing else: no secrets, no deployments, no other namespaces.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "orderflow.fullname" . }}-janitor
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: janitor
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "orderflow.fullname" . }}-janitor
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: janitor
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "orderflow.fullname" . }}-janitor
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: janitor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "orderflow.fullname" . }}-janitor
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "orderflow.fullname" . }}-janitor
+    namespace: {{ .Release.Namespace }}
+{{- end }}

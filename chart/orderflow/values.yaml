@@ -83,3 +83,11 @@ ingress:
   enabled: true
   className: nginx
   host: orderflow.local
+
+janitor:
+  enabled: true
+  schedule: "*/15 * * * *"
+  image: registry.k8s.io/kubectl:v1.33.4
+
+dashboard:
+  enabled: true

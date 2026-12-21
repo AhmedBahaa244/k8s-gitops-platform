@@ -1,0 +1,14 @@
+{{- if .Values.dashboard.enabled }}
+# kube-prometheus-stack's Grafana sidecar picks up any ConfigMap with this label
+# and loads it as a dashboard, so the dashboard is versioned in git with the app.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orderflow.fullname" . }}-dashboard
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  orderflow.json: |-
+{{ .Files.Get "files/orderflow-dashboard.json" | indent 4 }}
+{{- end }}

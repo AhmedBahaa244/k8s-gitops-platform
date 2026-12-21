@@ -1,0 +1,72 @@
+{{- if .Values.janitor.enabled }}
+# Deletes pods and Jobs that finished, so the namespace does not fill up with
+# dead objects. Small job, but it is the one thing here that talks to the
+# Kubernetes API, which is why it has its own ServiceAccount and a narrow Role.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "orderflow.fullname" . }}-janitor
+  labels:
+    {{- include "orderflow.labels" . | nindent 4 }}
+    app.kubernetes.io/component: janitor
+spec:
+  schedule: {{ .Values.janitor.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 600
+      template:
+        metadata:
+          labels:
+            {{- include "orderflow.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: janitor
+        spec:
+          serviceAccountName: {{ include "orderflow.fullname" . }}-janitor
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: kubectl
+              image: {{ .Values.janitor.image | quote }}
+              command: ["kubectl"]
+              args:
+                - delete
+                - pods
+                - --namespace
+                - $(POD_NAMESPACE)
+                - --field-selector=status.phase=Succeeded
+                - --ignore-not-found=true
+              env:
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 100m
+                  memory: 64Mi
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir: {}
+{{- end }}

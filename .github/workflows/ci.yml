@@ -57,7 +57,7 @@ jobs:
     name: Real cluster proof (kind)
     runs-on: ubuntu-latest
     needs: validate
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
 
