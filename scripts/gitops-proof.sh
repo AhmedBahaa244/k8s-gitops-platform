@@ -113,7 +113,11 @@ for i in $(seq 1 40); do
   if [ "$STATUS" = "Synced/Healthy" ]; then break; fi
   sleep 15
 done
-"${KUBECTL[@]}" -n argocd get application orderflow -o yaml | sed -n '/status:/,$p' | head -30
+# No `| head` here: under pipefail, head closing the pipe makes the producer
+# fail the whole script, which is exactly what happened the first time the
+# Application finally went Healthy.
+"${KUBECTL[@]}" -n argocd get application orderflow -o json \
+  | jq '{sync: .status.sync.status, health: .status.health, resources: [.status.resources[] | {kind, name, health: .health.status}]}'
 if [ "$STATUS" != "Synced/Healthy" ]; then
   "${KUBECTL[@]}" -n argocd get application orderflow -o json \
     | jq -c '.status.resources[] | select(.health.status != "Healthy")' || true
