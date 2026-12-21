@@ -89,46 +89,71 @@ Six check jobs. Each one asserts its result and exits non-zero if it did not hap
 **TLS and backup proof** installs cert-manager, applies the ClusterIssuer, turns TLS on for the Ingress, waits for the Certificate, and validates the served certificate with `curl --cacert`. Then it takes four dumps out of the cluster, prunes to three, and restores the newest into a database that did not exist, looking for the row it wrote before the dump.
 
 <!-- PROOF:START -->
-Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50783237647 (21 December 2026, 10:44 UTC)
+Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50855359238 (21 December 2026, 17:22 UTC). Seven jobs, all green. Each block below is the `[PASS]` output of that job, with the numbers it printed.
 
-The job builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, installs the chart with Helm, then runs the checks. Each line below is a `[PASS]` from that run, with the numbers it printed:
+Real cluster proof:
 
 ```
 [PASS] the frontend served, the API wrote to Postgres and the second read came from Redis
-       first read: source=database, 3 tasks; second read: source=cache, 3 tasks
-
 [PASS] the replacement pod became Ready and the API answered every request during the swap
        requests during replacement: ok=60 failed=0
-
 [PASS] the StatefulSet pod came back on the same PVC with all 3 tasks still there
-       tasks before: 3 / tasks after: 3, pvc data-postgres-0 Bound
-
+       tasks before: 3 / tasks after: 3
 [PASS] same pod, same moment: the API accepted the connection and PostgreSQL refused it
        api: ALLOWED / postgres: BLOCKED
-
 [PASS] the HPA scaled the API deployment to 6 replicas
-       cpu target 60% of a 100m request, maxReplicas 6
-
 [PASS] the bad image stalled the rollout, the rollback restored the previous version and the API is healthy
-       image tag does-not-exist, rollout status timed out, rollout undo, /healthz 200
-
 [PASS] the janitor deleted a finished pod and is denied deployments and secrets; the API identity has no permissions
-       janitor delete pods: yes / delete deployments: no / get secrets: no / api list pods: no
-
+       janitor delete pods: yes / delete deployments: no / get secrets: no
 [PASS] the CronJob wrote a dump, the table was wiped, and the restore Job brought the rows back
-       latest.dump 2859 bytes, TRUNCATE TABLE, count 0, restore, count 4,
-       rows named survives-a-restore after restore: 1
-
+       latest.dump 2860 bytes, TRUNCATE TABLE, count 0, restore, rows named survives-a-restore: 1
 [PASS] the LimitRange filled in 100m/300m for a pod that asked for nothing, and a 2 CPU pod was refused
-       resources on a pod that asked for none: 100m/300m
        Error from server (Forbidden): maximum cpu usage per Container is 1, but limit is 2
 ```
 
-The same run also lints the YAML and scans both images with Trivy. The scan gate found three CRITICAL vulnerabilities with fixes in the frontend image (alpine 3.21: brotli and openssl), the base was moved to nginx 1.31 on alpine 3.24, and the next run reported `CRITICAL: 0` for both images - api 3 HIGH, frontend 9 HIGH, none of them fixable upstream yet.
+GitOps proof:
 
-The full transcript is the `proof-transcript` artifact on that run, and it is printed in the job summary. It is also in the repository under `docs/proof/` when you run `make proof` yourself.
+```
+[PASS] ArgoCD synced the chart from git and reports the application Healthy
+       t+75s sync=Synced health=Healthy
+[PASS] the HPA reads CPU at 1% of target, so the metrics API works
+[PASS] the API that ArgoCD deployed served a request
+       {"id":"1","title":"deployed-by-argocd"}
+[PASS] ArgoCD recreated a resource that was deleted by hand
+       service "api" deleted -> NotFound -> t+15s: recreated
+```
 
-What the run does not prove: anything on a managed cluster, anything about TLS or external DNS, and anything about running more than one PostgreSQL instance. Those are in the list below.
+Monitoring proof:
+
+```
+[PASS] Prometheus, Alertmanager and Grafana are running
+[PASS] Prometheus scrapes 2 API pods and holds the API's own metrics
+[PASS] Grafana renders the dashboard and its datasource answers with live data
+       dashboard: orderflow API, panels: 4, datasource: prometheus, series through Grafana: 2
+[PASS] the alert fired and reached Alertmanager while the database was down
+       t+110s rule state: firing, 1 active alert in Alertmanager
+[PASS] the alert resolved once the database was back
+```
+
+TLS and backup proof:
+
+```
+[PASS] cert-manager is running
+[PASS] cert-manager issued the certificate from a ClusterIssuer and wrote it to the ingress Secret
+       DNS:orderflow.local
+[PASS] HTTPS validates against the CA cert-manager issued, and plain HTTP redirects to it
+       plain HTTP on the same ingress: 308 -> https://orderflow.local/healthz
+[PASS] four dumps left the cluster and retention kept the newest three
+       2818 bytes each, 22 TOC entries, 298 to 321 ms per dump, kept the newest 3 of 4
+[PASS] the off-cluster dump restored into a scratch database, with the time it took printed above
+       restored 1 rows, 1 of them written before the dump, in 161 ms
+```
+
+Image scan: `orderflow/api:scan` 22 HIGH, 0 CRITICAL; `orderflow/frontend:scan` 9 HIGH, 0 CRITICAL. The job fails on a CRITICAL that has a fix.
+
+Every transcript is an artifact on that run (`proof-transcript`, `gitops-transcript`, `monitoring-transcript`, `durability-transcript`) and is printed in the job summary. The `make` targets write the same files under `docs/proof/` when you run them yourself.
+
+What the run does not prove: anything on a managed cluster, a certificate from a public CA, a backup that reaches object storage, or a restore that meets a real RTO. Those are in the list below.
 <!-- PROOF:END -->
 
 ## Things worth knowing
