@@ -53,9 +53,10 @@ Builds the images, creates the cluster, installs metrics-server and ingress-ngin
 
 ## 5. The pipeline (`.github/workflows/ci.yml`)
 
-1. **validate** - `helm lint --strict`, render the chart, validate every object against the Kubernetes API schema with kubeconform, check that no Secret is committed, and check the JavaScript and shell syntax.
+1. **validate** - yamllint on the workflow, the values files and the rendered output; `helm lint --strict`; kubeconform on every rendered object; a check that no Secret is committed; the JavaScript and shell syntax.
 2. **proof** - build the images, create the three-node cluster, install the chart with Helm and run the checks above. The transcript is uploaded as an artifact and printed in the job summary.
-3. **publish** - on `main` only: build and push the images to GHCR tagged with the commit SHA, then commit the new tag into `chart/orderflow/values.yaml`.
+3. **scan** - builds both images and runs Trivy. The full HIGH/CRITICAL report is kept as an artifact and in the job summary; the gate fails only on a CRITICAL vulnerability that has a fix, because failing on unfixed base-image CVEs teaches a team to ignore the check.
+4. **publish** - on `main` only, after proof and scan: build and push the images to GHCR tagged with the commit SHA, then commit the new tag into `chart/orderflow/values.yaml`.
 
 ## 6. How to check it yourself
 

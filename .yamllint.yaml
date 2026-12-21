@@ -1,0 +1,21 @@
+---
+# Rendered manifests are machine output: long lines and no document start are
+# expected there. The rules that matter are the ones that catch real mistakes.
+extends: default
+
+ignore: |
+  docs/
+
+rules:
+  line-length:
+    max: 200
+  document-start: disable
+  comments-indentation: disable
+  truthy:
+    allowed-values: ["true", "false"]
+    # GitHub Actions uses the bare key `on:`, which YAML reads as a boolean.
+    check-keys: false
+  braces:
+    max-spaces-inside: 1
+  comments:
+    min-spaces-from-content: 1

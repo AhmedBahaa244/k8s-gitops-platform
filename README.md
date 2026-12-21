@@ -27,6 +27,8 @@ chart/orderflow/
     backup.yaml          backup PVC, pg_dump CronJob, suspended restore Job
     policy.yaml          ResourceQuota and LimitRange
 platform/namespace.yaml  the namespace, with Pod Security labels
+.yamllint.yaml           the YAML lint rules
+.github/workflows/ci.yml validate, prove, scan, publish
 ```
 
 The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. Every write clears the cache, so the second read comes from Redis and the first one does not.
