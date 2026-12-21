@@ -1,0 +1,10 @@
+# A self-signed issuer, because this cluster has no public DNS and no way to
+# pass an ACME challenge. The point of the phase is the machinery: an issuer, a
+# Certificate object, a Secret the ingress uses, and a client that validates the
+# chain. Swapping selfSigned for letsencrypt is a two-line change.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: orderflow-selfsigned
+spec:
+  selfSigned: {}

@@ -77,6 +77,12 @@ ingress:
   enabled: true
   className: nginx
   host: orderflow.local
+  # Off by default: a cluster without cert-manager cannot satisfy the TLS
+  # annotation, and the chart has to install on such a cluster.
+  tls:
+    enabled: false
+    secretName: orderflow-tls
+    clusterIssuer: ""
 
 autoscaling:
   enabled: true
