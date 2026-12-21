@@ -263,7 +263,7 @@ echo "--- wiping the table to prove the restore is what brings the rows back ---
 # and apply it. Nothing that is already running can restore anything by accident.
 helm template orderflow "$ROOT/chart/orderflow" --namespace "$NAMESPACE" \
   -f "$ROOT/chart/orderflow/values-kind.yaml" --set restore.enabled=true \
-  --show-only templates/restore-job.yaml | "${KUBECTL[@]}" apply -f -
+  --show-only templates/restore-job.yaml | "${KUBECTL[@]}" -n "$NAMESPACE" apply -f -
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/db-restore --timeout=300s
 "${KUBECTL[@]}" -n "$NAMESPACE" logs job/db-restore
 RESTORED=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc "SELECT count(*) FROM tasks WHERE title='survives-a-restore'")

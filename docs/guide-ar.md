@@ -230,7 +230,7 @@ kubectl -n orderflow logs job/janitor-manual
 kubectl -n orderflow create job backup-manual --from=cronjob/db-backup
 kubectl -n orderflow logs -f job/backup-manual
 helm template orderflow chart/orderflow -f chart/orderflow/values-kind.yaml \
-  --set restore.enabled=true --show-only templates/restore-job.yaml | kubectl apply -f -
+  --set restore.enabled=true --show-only templates/restore-job.yaml | kubectl -n orderflow apply -f -
 kubectl -n orderflow logs -f job/db-restore
 ```
 
