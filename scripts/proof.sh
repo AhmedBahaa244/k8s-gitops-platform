@@ -46,12 +46,22 @@ section "3. cluster add-ons: metrics-server and ingress-nginx"
 "${KUBECTL[@]}" -n kube-system rollout status deployment/metrics-server --timeout=180s
 "${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
+
+# The kind port mapping (host 80 -> node 80) does not answer in every
+# environment, so the tests go through a port-forward to the controller Service
+# instead: same controller, same Ingress object, one less moving part.
+"${KUBECTL[@]}" -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80 >/tmp/ingress-portforward.log 2>&1 &
+INGRESS_PF=$!
+trap 'kill "$INGRESS_PF" 2>/dev/null || true' EXIT
+INGRESS=http://localhost:18080
 for i in $(seq 1 30); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/ || true)
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' "${INGRESS}/" || true)
   echo "ingress probe ${i}: ${code:-none}"
   if [ -n "${code:-}" ] && [ "$code" != "000" ]; then break; fi
   sleep 3
 done
+[ "${code:-000}" != "000" ] || fail "the ingress controller never answered through the port-forward"
+echo "controller pod is on node: $("${KUBECTL[@]}" -n ingress-nginx get pods -l app.kubernetes.io/component=controller -o jsonpath='{.items[0].spec.nodeName}')"
 
 section "4. apply the manifests"
 "${KUBECTL[@]}" apply -f "$ROOT/k8s/"
@@ -65,18 +75,18 @@ done
 "${KUBECTL[@]}" -n "$NAMESPACE" get pvc,hpa,pdb,networkpolicy,role,rolebinding,serviceaccount,cronjob
 
 section "5. smoke test through the ingress"
-curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/healthz; echo
-curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/ | grep -o '<title>.*</title>'
-curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/api/readyz; echo
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/healthz; echo
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/ | grep -o '<title>.*</title>'
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/api/readyz; echo
 for t in first-task second-task third-task; do
   curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
-    -d "{\"title\":\"${t}\"}" http://localhost/api/tasks; echo
+    -d "{\"title\":\"${t}\"}" ${INGRESS}/api/tasks; echo
 done
 echo "--- first read (database) ---"
-curl -sS -H 'Host: orderflow.local' http://localhost/api/tasks | jq -r '.source, (.tasks | length)'
+curl -sS -H 'Host: orderflow.local' ${INGRESS}/api/tasks | jq -r '.source, (.tasks | length)'
 echo "--- second read (redis cache) ---"
-curl -sS -H 'Host: orderflow.local' http://localhost/api/tasks | jq -r '.source, (.tasks | length)'
-curl -sS -H 'Host: orderflow.local' http://localhost/api/tasks | jq -e '.source == "cache"' >/dev/null \
+curl -sS -H 'Host: orderflow.local' ${INGRESS}/api/tasks | jq -r '.source, (.tasks | length)'
+curl -sS -H 'Host: orderflow.local' ${INGRESS}/api/tasks | jq -e '.source == "cache"' >/dev/null \
   || fail "the second read did not come from the redis cache"
 ok "the frontend served, the API wrote to Postgres and the second read came from Redis"
 
@@ -86,7 +96,7 @@ echo "victim pod: $VICTIM"
 RESULT_FILE=$(mktemp)
 ( okc=0; failed=0
   for i in $(seq 1 60); do
-    code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' http://localhost/healthz || echo 000)
+    code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' ${INGRESS}/healthz || echo 000)
     if [ "$code" = "200" ]; then okc=$((okc+1)); else failed=$((failed+1)); fi
     sleep 1
   done
@@ -105,7 +115,7 @@ echo "tasks before: $BEFORE"
 PGPOD=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}')
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod "$PGPOD"
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app=postgres --timeout=300s
-for i in $(seq 1 40); do curl -sf -H 'Host: orderflow.local' http://localhost/api/readyz >/dev/null && break; sleep 3; done
+for i in $(seq 1 40); do curl -sf -H 'Host: orderflow.local' ${INGRESS}/api/readyz >/dev/null && break; sleep 3; done
 AFTER=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks')
 echo "tasks after:  $AFTER"
 "${KUBECTL[@]}" -n "$NAMESPACE" get pvc
@@ -145,7 +155,7 @@ sleep 25
 "${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o wide
 "${KUBECTL[@]}" -n "$NAMESPACE" rollout undo deploy/api
 "${KUBECTL[@]}" -n "$NAMESPACE" rollout status deploy/api --timeout=240s
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' http://localhost/healthz)
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' ${INGRESS}/healthz)
 echo "post-rollback /healthz: $CODE"
 [ "$CODE" = "200" ] || fail "the API is not healthy after the rollback"
 ok "the bad image stalled the rollout, the rollback restored the previous version and the API is healthy"
@@ -172,7 +182,7 @@ ok "the janitor deleted a finished pod and is denied deployments and secrets; th
 
 section "12. proof: backup and restore actually restore"
 curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
-  -d '{"title":"survives-a-restore"}' http://localhost/api/tasks; echo
+  -d '{"title":"survives-a-restore"}' ${INGRESS}/api/tasks; echo
 "${KUBECTL[@]}" -n "$NAMESPACE" delete job backup-manual --ignore-not-found
 "${KUBECTL[@]}" -n "$NAMESPACE" create job backup-manual --from=cronjob/db-backup
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/backup-manual --timeout=300s

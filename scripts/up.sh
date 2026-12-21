@@ -30,4 +30,6 @@ kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_
 for d in api frontend redis; do "${KUBECTL[@]}" -n "$NAMESPACE" rollout status "deploy/$d" --timeout=300s; done
 "${KUBECTL[@]}" -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
 echo
-echo "open: curl -s -H 'Host: orderflow.local' http://localhost/healthz"
+echo "The kind port mapping does not answer everywhere, so forward the controller:"
+echo "  kubectl -n ingress-nginx port-forward svc/ingress-nginx-controller 18080:80 &"
+echo "  curl -s -H 'Host: orderflow.local' http://localhost:18080/healthz"
