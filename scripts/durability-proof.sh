@@ -91,17 +91,36 @@ for i in $(seq 1 30); do
   sleep 2
 done
 "${KUBECTL[@]}" -n "$NAMESPACE" get secret orderflow-tls -o jsonpath='{.data.ca\.crt}' | base64 -d >/tmp/orderflow-ca.crt
-# --cacert is the assertion: curl validates the chain and the hostname, so this
+[ -s /tmp/orderflow-ca.crt ] || fail "the issued Secret has no ca.crt to validate against"
+
+# --cacert is the assertion: curl checks the chain and the hostname, so this
 # only passes if the certificate the ingress serves is the one cert-manager made.
-curl -sS --cacert /tmp/orderflow-ca.crt --resolve "${HOST_NAME}:18443:127.0.0.1" \
-  "https://${HOST_NAME}:18443/healthz"; echo
-curl -sS --cacert /tmp/orderflow-ca.crt --resolve "${HOST_NAME}:18443:127.0.0.1" \
-  "https://${HOST_NAME}:18443/api/readyz"; echo
-# And plain HTTP still answers, so the listener was added rather than moved.
-PLAIN=$(curl -sS -o /dev/null -w '%{http_code}' -H "Host: ${HOST_NAME}" http://localhost:18080/healthz)
-echo "plain HTTP on the same ingress: ${PLAIN}"
-[ "$PLAIN" = "200" ] || fail "the HTTP listener stopped answering after TLS was enabled"
-ok "HTTPS through the ingress validates against the CA cert-manager issued"
+TLS_HEALTH=$(curl -sS --cacert /tmp/orderflow-ca.crt --resolve "${HOST_NAME}:18443:127.0.0.1" \
+  "https://${HOST_NAME}:18443/healthz")
+echo "frontend over HTTPS: ${TLS_HEALTH}"
+TLS_TASKS=$(curl -sS --cacert /tmp/orderflow-ca.crt --resolve "${HOST_NAME}:18443:127.0.0.1" \
+  "https://${HOST_NAME}:18443/api/tasks")
+echo "API over HTTPS: $(printf '%s' "$TLS_TASKS" | cut -c1-160)"
+printf '%s' "$TLS_TASKS" | grep -q '"tasks"' || fail "the API over HTTPS did not answer with the task list"
+
+# Plain HTTP is now a redirect, not a 200: ingress-nginx enforces the redirect as
+# soon as the Ingress carries a TLS section. That is the behaviour we want, so
+# assert the redirect and where it points.
+PLAIN=000
+for i in $(seq 1 20); do
+  PLAIN=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${HOST_NAME}" http://localhost:18080/healthz 2>/dev/null || true)
+  if [ "$PLAIN" != "000" ]; then break; fi
+  sleep 2
+done
+LOCATION=$(curl -sS -o /dev/null -D - --max-time 5 -H "Host: ${HOST_NAME}" http://localhost:18080/healthz 2>/dev/null \
+  | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | sed -n '1p')
+echo "plain HTTP on the same ingress: ${PLAIN} -> ${LOCATION}"
+case "$PLAIN" in
+  301 | 302 | 307 | 308) ;;
+  *) fail "plain HTTP answered ${PLAIN} instead of redirecting to HTTPS" ;;
+esac
+printf '%s' "$LOCATION" | grep -q '^https://' || fail "the redirect does not point at HTTPS: ${LOCATION}"
+ok "HTTPS validates against the CA cert-manager issued, and plain HTTP redirects to it"
 
 section "5. the backup leaves the cluster, and retention keeps a window"
 BACKUP_DIR="$ROOT/$OUT_DIR/backups"
