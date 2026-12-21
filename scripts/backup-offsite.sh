@@ -28,18 +28,18 @@ cmd_backup() {
   local stamp file started elapsed bytes entries
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   file="$OUT_DIR/orderflow-${stamp}.dump"
-  started=$SECONDS
+  started=$(date +%s%3N)
   "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     pg_dump --format=custom --no-owner -U orderflow -d orderflow >"$file"
-  elapsed=$((SECONDS - started))
+  elapsed=$(( $(date +%s%3N) - started ))
   bytes=$(wc -c <"$file")
   [ "$bytes" -gt 0 ] || { log "the dump is empty, that is not a backup"; return 1; }
   # pg_restore reading the file back is the cheapest honest check that the dump
   # is complete: a truncated custom-format file fails here.
   entries=$("${KUBECTL[@]}" -n "$NAMESPACE" exec -i statefulset/postgres -- \
     pg_restore --list <"$file" | wc -l)
-  log "wrote ${file} (${bytes} bytes, ${entries} TOC entries) in ${elapsed}s"
-  log "RPO note: this dump took ${elapsed}s and leaves the cluster; the schedule decides how much data a crash can cost"
+  log "wrote ${file} (${bytes} bytes, ${entries} TOC entries) in ${elapsed} ms"
+  log "RPO note: this dump took ${elapsed} ms and leaves the cluster; the schedule decides how much data a crash can cost"
 }
 
 cmd_prune() {
@@ -66,16 +66,21 @@ cmd_verify_restore() {
     psql -U orderflow -d postgres -q -c 'DROP DATABASE IF EXISTS orderflow_verify'
   "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     psql -U orderflow -d postgres -q -c 'CREATE DATABASE orderflow_verify'
-  started=$SECONDS
+  started=$(date +%s%3N)
   "${KUBECTL[@]}" -n "$NAMESPACE" exec -i statefulset/postgres -- \
     pg_restore --no-owner -U orderflow -d orderflow_verify <"$file"
-  elapsed=$((SECONDS - started))
+  elapsed=$(( $(date +%s%3N) - started ))
   rows=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     psql -U orderflow -d orderflow_verify -tAc 'SELECT count(*) FROM tasks')
+  named=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
+    psql -U orderflow -d orderflow_verify -tAc "SELECT count(*) FROM tasks WHERE title = 'survives-an-offsite-restore'")
   "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     psql -U orderflow -d postgres -q -c 'DROP DATABASE orderflow_verify'
-  log "restored ${rows} rows in ${elapsed}s into a database that did not exist before"
-  log "RTO note: ${elapsed}s is the measured restore time for this dump on this cluster, not an estimate"
+  log "restored ${rows} rows, ${named} of them written before the dump, in ${elapsed} ms into a database that did not exist before"
+  log "RTO note: ${elapsed} ms is the measured restore time for this dump on this cluster, not an estimate"
+  # An empty database restores in no time and proves nothing.
+  [ "${rows:-0}" -ge 1 ] || { log "the restore produced an empty database"; return 1; }
+  [ "${named:-0}" -ge 1 ] || { log "the row written before the dump is not in the restored database"; return 1; }
 }
 
 cmd_list() {

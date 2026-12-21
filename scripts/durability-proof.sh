@@ -126,6 +126,14 @@ section "5. the backup leaves the cluster, and retention keeps a window"
 BACKUP_DIR="$ROOT/$OUT_DIR/backups"
 rm -rf "$BACKUP_DIR"
 mkdir -p "$BACKUP_DIR"
+
+# A restore of an empty database proves nothing, so write a row through the
+# public HTTPS entry point first and look for it after the restore.
+TASK=$(curl -sS --cacert /tmp/orderflow-ca.crt --resolve "${HOST_NAME}:18443:127.0.0.1" \
+  -X POST -H 'content-type: application/json' -d '{"title":"survives-an-offsite-restore"}' \
+  "https://${HOST_NAME}:18443/api/tasks")
+echo "row written before the backup: ${TASK}"
+printf '%s' "$TASK" | grep -q 'survives-an-offsite-restore' || fail "could not write the row that has to survive the restore"
 for n in 1 2 3 4; do
   OUT_DIR="$BACKUP_DIR" CLUSTER_NAME="$CLUSTER_NAME" NAMESPACE="$NAMESPACE" \
     bash "$ROOT/scripts/backup-offsite.sh" backup
