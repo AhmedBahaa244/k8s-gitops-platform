@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>orderflow tasks</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
+    form { display: flex; gap: .5rem; margin-bottom: 1rem; }
+    input[type=text] { flex: 1; padding: .5rem; font-size: 1rem; }
+    button { padding: .5rem .8rem; font-size: 1rem; cursor: pointer; }
+    ul { list-style: none; padding: 0; }
+    li { display: flex; justify-content: space-between; padding: .5rem 0; border-bottom: 1px solid #eee; }
+    li.done span { text-decoration: line-through; color: #888; }
+    .meta { color: #888; font-size: .85rem; }
+  </style>
+</head>
+<body>
+  <h1>Tasks</h1>
+  <form id="new-task">
+    <input type="text" id="title" placeholder="What needs doing?" autocomplete="off" required>
+    <button type="submit">Add</button>
+  </form>
+  <ul id="tasks"></ul>
+  <p class="meta" id="status"></p>
+
+  <script>
+    const list = document.getElementById('tasks');
+    const statusLine = document.getElementById('status');
+
+    async function load() {
+      const res = await fetch('/api/tasks');
+      const data = await res.json();
+      statusLine.textContent = `source: ${data.source}`;
+      list.innerHTML = '';
+      for (const task of data.tasks) {
+        const li = document.createElement('li');
+        if (task.done) li.classList.add('done');
+        const span = document.createElement('span');
+        span.textContent = task.title;
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = task.done;
+        box.addEventListener('change', async () => {
+          await fetch(`/api/tasks/${task.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ done: box.checked }),
+          });
+          load();
+        });
+        li.append(span, box);
+        list.append(li);
+      }
+    }
+
+    document.getElementById('new-task').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const input = document.getElementById('title');
+      await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: input.value }),
+      });
+      input.value = '';
+      load();
+    });
+
+    load();
+  </script>
+</body>
+</html>

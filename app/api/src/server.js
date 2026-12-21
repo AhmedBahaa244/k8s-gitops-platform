@@ -2,46 +2,22 @@
 
 const express = require('express');
 const { Pool } = require('pg');
-const client = require('prom-client');
+const { createClient } = require('redis');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
-const STARTED_AT = Date.now();
-
-const register = new client.Registry();
-client.collectDefaultMetrics({ register, prefix: 'orderflow_' });
-
-const httpRequests = new client.Counter({
-  name: 'orderflow_http_requests_total',
-  help: 'HTTP requests handled, by method, route and status code',
-  labelNames: ['method', 'route', 'status'],
-  registers: [register],
-});
-
-const httpDuration = new client.Histogram({
-  name: 'orderflow_http_request_duration_seconds',
-  help: 'HTTP request latency in seconds',
-  labelNames: ['method', 'route', 'status'],
-  buckets: [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5],
-  registers: [register],
-});
-
-const jobsSubmitted = new client.Counter({
-  name: 'orderflow_jobs_submitted_total',
-  help: 'Jobs accepted by the API',
-  registers: [register],
-});
-
-const dbUp = new client.Gauge({
-  name: 'orderflow_db_up',
-  help: '1 when the database answered the last health check, 0 otherwise',
-  registers: [register],
-});
+const CACHE_TTL_SECONDS = parseInt(process.env.CACHE_TTL_SECONDS || '30', 10);
+const CACHE_KEY = 'tasks:list';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  max: parseInt(process.env.PG_POOL_MAX || '5', 10),
+  max: 5,
   idleTimeoutMillis: 10000,
   connectionTimeoutMillis: 3000,
+});
+
+const redis = createClient({ url: process.env.REDIS_URL });
+redis.on('error', (err) => {
+  console.error(JSON.stringify({ level: 'error', msg: 'redis error', error: err.message }));
 });
 
 pool.on('error', (err) => {
@@ -50,128 +26,116 @@ pool.on('error', (err) => {
 
 async function migrate() {
   await pool.query(`
-    CREATE TABLE IF NOT EXISTS jobs (
-      id          bigserial PRIMARY KEY,
-      payload     text        NOT NULL,
-      iterations  integer     NOT NULL,
-      status      text        NOT NULL DEFAULT 'queued',
-      result      text,
-      worker      text,
-      attempts    integer     NOT NULL DEFAULT 0,
-      created_at  timestamptz NOT NULL DEFAULT now(),
-      started_at  timestamptz,
-      finished_at timestamptz
+    CREATE TABLE IF NOT EXISTS tasks (
+      id         bigserial PRIMARY KEY,
+      title      text        NOT NULL,
+      done       boolean     NOT NULL DEFAULT false,
+      created_at timestamptz NOT NULL DEFAULT now()
     )
   `);
-  await pool.query(`CREATE INDEX IF NOT EXISTS jobs_status_created_idx ON jobs (status, created_at)`);
 }
 
-async function waitForDb(attempts = 60, delayMs = 2000) {
+async function waitForDependencies(attempts = 60, delayMs = 2000) {
   for (let i = 1; i <= attempts; i += 1) {
     try {
       await pool.query('SELECT 1');
-      dbUp.set(1);
+      if (!redis.isOpen) await redis.connect();
+      await redis.ping();
       return;
     } catch (err) {
-      dbUp.set(0);
-      console.log(JSON.stringify({ level: 'warn', msg: 'database not ready yet', attempt: i, error: err.message }));
+      console.log(JSON.stringify({ level: 'warn', msg: 'dependency not ready', attempt: i, error: err.message }));
       await new Promise((r) => setTimeout(r, delayMs));
     }
   }
-  throw new Error('database did not become reachable in time');
+  throw new Error('dependencies did not become reachable in time');
+}
+
+async function invalidateCache() {
+  try {
+    await redis.del(CACHE_KEY);
+  } catch (err) {
+    console.error(JSON.stringify({ level: 'warn', msg: 'cache invalidation failed', error: err.message }));
+  }
 }
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '64kb' }));
+app.use(express.json({ limit: '32kb' }));
 
-app.use((req, res, next) => {
-  const end = httpDuration.startTimer();
-  res.on('finish', () => {
-    const labels = {
-      method: req.method,
-      route: req.route ? req.route.path : req.path,
-      status: String(res.statusCode),
-    };
-    httpRequests.inc(labels);
-    end(labels);
-  });
-  next();
-});
+app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
 
-app.get('/healthz', (req, res) => {
-  res.json({ status: 'ok', uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000) });
-});
-
+// Readiness means "I can serve a request", so both dependencies are checked.
 app.get('/readyz', async (req, res) => {
+  const checks = { database: 'down', redis: 'down' };
   try {
     await pool.query('SELECT 1');
-    dbUp.set(1);
-    res.json({ status: 'ready' });
+    checks.database = 'up';
+  } catch (err) { /* left as down */ }
+  try {
+    if (!redis.isOpen) await redis.connect();
+    await redis.ping();
+    checks.redis = 'up';
+  } catch (err) { /* left as down */ }
+  const ready = checks.database === 'up' && checks.redis === 'up';
+  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not-ready', checks });
+});
+
+app.get('/api/tasks', async (req, res, next) => {
+  try {
+    const cached = await redis.get(CACHE_KEY).catch(() => null);
+    if (cached) return res.json({ source: 'cache', tasks: JSON.parse(cached) });
+    const out = await pool.query('SELECT id, title, done, created_at FROM tasks ORDER BY id DESC LIMIT 100');
+    await redis.set(CACHE_KEY, JSON.stringify(out.rows), { EX: CACHE_TTL_SECONDS }).catch(() => {});
+    return res.json({ source: 'database', tasks: out.rows });
   } catch (err) {
-    dbUp.set(0);
-    res.status(503).json({ status: 'not-ready', error: 'database unreachable' });
+    return next(err);
   }
 });
 
-app.get('/metrics', async (req, res) => {
-  res.set('Content-Type', register.contentType);
-  res.end(await register.metrics());
-});
-
-app.post('/api/jobs', async (req, res, next) => {
+app.post('/api/tasks', async (req, res, next) => {
   try {
-    const body = req.body || {};
-    if (typeof body.payload !== 'string' || body.payload.length === 0) {
-      return res.status(400).json({ error: 'payload (non-empty string) is required' });
+    const title = (req.body && req.body.title) || '';
+    if (typeof title !== 'string' || title.trim().length === 0) {
+      return res.status(400).json({ error: 'title is required' });
     }
-    const iterations = Math.min(Math.max(parseInt(body.iterations, 10) || 20000, 1000), 500000);
     const out = await pool.query(
-      'INSERT INTO jobs (payload, iterations) VALUES ($1, $2) RETURNING id, status, created_at',
-      [body.payload, iterations],
+      'INSERT INTO tasks (title) VALUES ($1) RETURNING id, title, done, created_at',
+      [title.trim().slice(0, 200)],
     );
-    jobsSubmitted.inc();
-    return res.status(202).json(out.rows[0]);
+    await invalidateCache();
+    return res.status(201).json(out.rows[0]);
   } catch (err) {
     return next(err);
   }
 });
 
-app.get('/api/jobs', async (req, res, next) => {
+app.patch('/api/tasks/:id', async (req, res, next) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit, 10) || 20, 100);
+    const done = Boolean(req.body && req.body.done);
     const out = await pool.query(
-      'SELECT id, status, iterations, worker, created_at, finished_at FROM jobs ORDER BY id DESC LIMIT $1',
-      [limit],
+      'UPDATE tasks SET done = $2 WHERE id = $1 RETURNING id, title, done, created_at',
+      [req.params.id, done],
     );
-    return res.json({ count: out.rowCount, jobs: out.rows });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-app.get('/api/jobs/:id', async (req, res, next) => {
-  try {
-    const out = await pool.query('SELECT * FROM jobs WHERE id = $1', [req.params.id]);
-    if (out.rowCount === 0) return res.status(404).json({ error: 'job not found' });
+    if (out.rowCount === 0) return res.status(404).json({ error: 'task not found' });
+    await invalidateCache();
     return res.json(out.rows[0]);
   } catch (err) {
     return next(err);
   }
 });
 
-app.get('/api/stats', async (req, res, next) => {
+app.delete('/api/tasks/:id', async (req, res, next) => {
   try {
-    const out = await pool.query('SELECT status, count(*)::int AS count FROM jobs GROUP BY status ORDER BY status');
-    const total = out.rows.reduce((acc, r) => acc + r.count, 0);
-    return res.json({ total, byStatus: out.rows });
+    const out = await pool.query('DELETE FROM tasks WHERE id = $1 RETURNING id', [req.params.id]);
+    if (out.rowCount === 0) return res.status(404).json({ error: 'task not found' });
+    await invalidateCache();
+    return res.status(204).end();
   } catch (err) {
     return next(err);
   }
 });
 
-// CPU-bound endpoint. Deliberately synchronous so the load test drives CPU
-// usage up and the HorizontalPodAutoscaler has something to react to.
+// CPU-bound endpoint. The load test hits this so the HPA has real CPU to react to.
 function fib(n) {
   if (n < 2) return n;
   return fib(n - 1) + fib(n - 2);
@@ -202,11 +166,8 @@ async function shutdown(signal) {
   shuttingDown = true;
   console.log(JSON.stringify({ level: 'info', msg: 'shutting down', signal }));
   server.close(async () => {
-    try {
-      await pool.end();
-    } catch (err) {
-      console.error(JSON.stringify({ level: 'error', msg: 'pool close failed', error: err.message }));
-    }
+    try { await pool.end(); } catch (err) { /* ignore */ }
+    try { if (redis.isOpen) await redis.quit(); } catch (err) { /* ignore */ }
     process.exit(0);
   });
   setTimeout(() => process.exit(1), 15000).unref();
@@ -217,7 +178,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 
 (async () => {
   try {
-    await waitForDb();
+    await waitForDependencies();
     await migrate();
     console.log(JSON.stringify({ level: 'info', msg: 'schema ready' }));
   } catch (err) {

@@ -1,25 +1,22 @@
-{{- if .Values.autoscaling.enabled }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: {{ include "orderflow.fullname" . }}-api
-  labels:
-    {{- include "orderflow.labels" . | nindent 4 }}
-    app.kubernetes.io/component: api
+  name: api
+  namespace: orderflow
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: {{ include "orderflow.fullname" . }}-api
-  minReplicas: {{ .Values.autoscaling.minReplicas }}
-  maxReplicas: {{ .Values.autoscaling.maxReplicas }}
+    name: api
+  minReplicas: 2
+  maxReplicas: 6
   metrics:
     - type: Resource
       resource:
         name: cpu
         target:
           type: Utilization
-          averageUtilization: {{ .Values.autoscaling.targetCPUUtilizationPercentage }}
+          averageUtilization: 60
   behavior:
     scaleUp:
       stabilizationWindowSeconds: 0
@@ -37,4 +34,3 @@ spec:
         - type: Percent
           value: 50
           periodSeconds: 60
-{{- end }}

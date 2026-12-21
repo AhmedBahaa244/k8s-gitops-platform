@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The proof run. Everything the README claims comes from this transcript: a real
-# cluster, real pods, real failures. Each check asserts the result and exits
-# non-zero if it did not happen, so a green run means it all actually worked.
+# The proof run. Every claim in the README comes from this transcript, and every
+# check asserts its result: if something did not happen the script exits non-zero.
 #
-# Requires: docker, kind, kubectl, helm. Run: make proof
+# Requires: docker, kind, kubectl, helm is NOT needed. Run: make proof
 set -Eeuo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-orderflow}"
@@ -26,31 +25,27 @@ section "0. environment"
 date -u
 kind version
 kubectl version --client=true
-helm version --short
 docker version --format '{{.Server.Version}}'
 
-section "1. build the application images"
+section "1. build the images"
 docker build -t "${IMAGE_PREFIX}/api:${IMAGE_TAG}" "$ROOT/app/api"
-docker build -t "${IMAGE_PREFIX}/worker:${IMAGE_TAG}" "$ROOT/app/worker"
+docker build -t "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" "$ROOT/app/frontend"
 
-section "2. create a three-node kind cluster"
+section "2. create the three-node kind cluster"
 if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
   kind create cluster --config "$ROOT/platform/kind-config.yaml" --name "$CLUSTER_NAME"
 fi
 "${KUBECTL[@]}" get nodes -o wide
 kind load docker-image "${IMAGE_PREFIX}/api:${IMAGE_TAG}" --name "$CLUSTER_NAME"
-kind load docker-image "${IMAGE_PREFIX}/worker:${IMAGE_TAG}" --name "$CLUSTER_NAME"
+kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_NAME"
 
-section "3. cluster add-ons: metrics-server (for the HPA) and ingress-nginx"
+section "3. cluster add-ons: metrics-server and ingress-nginx"
 "${KUBECTL[@]}" apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 "${KUBECTL[@]}" -n kube-system patch deployment metrics-server --type=json \
   -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 "${KUBECTL[@]}" -n kube-system rollout status deployment/metrics-server --timeout=180s
 "${KUBECTL[@]}" apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.13.3/deploy/static/provider/kind/deploy.yaml
 "${KUBECTL[@]}" -n ingress-nginx wait --for=condition=ready pod -l app.kubernetes.io/component=controller --timeout=300s
-
-# The pod being Ready is not the same as the node answering on port 80 yet, so
-# wait for an actual HTTP response before testing anything through the ingress.
 for i in $(seq 1 30); do
   code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost/ || true)
   echo "ingress probe ${i}: ${code:-none}"
@@ -58,34 +53,35 @@ for i in $(seq 1 30); do
   sleep 3
 done
 
-section "4. install the chart with Helm"
-"${KUBECTL[@]}" apply -f "$ROOT/platform/namespace.yaml"
-helm --kube-context "kind-${CLUSTER_NAME}" upgrade --install orderflow "$ROOT/chart/orderflow" \
-  --namespace "$NAMESPACE" \
-  --set image.api.repository="${IMAGE_PREFIX}/api" \
-  --set image.api.tag="${IMAGE_TAG}" \
-  --set image.api.pullPolicy=IfNotPresent \
-  --set image.worker.repository="${IMAGE_PREFIX}/worker" \
-  --set image.worker.tag="${IMAGE_TAG}" \
-  --set image.worker.pullPolicy=IfNotPresent \
-  --wait --timeout 8m
-"${KUBECTL[@]}" -n "$NAMESPACE" get all
-"${KUBECTL[@]}" -n "$NAMESPACE" get hpa,pdb,networkpolicy,role,rolebinding,serviceaccount
-
-section "5. smoke test through the ingress controller"
-curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/healthz; echo
-curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/readyz; echo
-for i in 1 2 3 4 5; do
-  curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
-    -d "{\"payload\":\"proof-run-${i}\",\"iterations\":20000}" http://localhost/api/jobs; echo
+section "4. apply the manifests"
+"${KUBECTL[@]}" apply -f "$ROOT/k8s/"
+"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/api api="${IMAGE_PREFIX}/api:${IMAGE_TAG}"
+"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/frontend frontend="${IMAGE_PREFIX}/frontend:${IMAGE_TAG}"
+for d in api frontend redis; do
+  "${KUBECTL[@]}" -n "$NAMESPACE" rollout status "deploy/$d" --timeout=300s
 done
-sleep 8
-curl -sS -H 'Host: orderflow.local' http://localhost/api/stats; echo
-"${KUBECTL[@]}" -n "$NAMESPACE" logs -l app.kubernetes.io/component=worker --tail=5
-ok "the API served traffic through Ingress and the worker drained the queue"
+"${KUBECTL[@]}" -n "$NAMESPACE" rollout status statefulset/postgres --timeout=300s
+"${KUBECTL[@]}" -n "$NAMESPACE" get all
+"${KUBECTL[@]}" -n "$NAMESPACE" get pvc,hpa,pdb,networkpolicy,role,rolebinding,serviceaccount,cronjob
+
+section "5. smoke test through the ingress"
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/healthz; echo
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/ | grep -o '<title>.*</title>'
+curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' http://localhost/api/readyz; echo
+for t in first-task second-task third-task; do
+  curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
+    -d "{\"title\":\"${t}\"}" http://localhost/api/tasks; echo
+done
+echo "--- first read (database) ---"
+curl -sS -H 'Host: orderflow.local' http://localhost/api/tasks | jq -r '.source, (.tasks | length)'
+echo "--- second read (redis cache) ---"
+curl -sS -H 'Host: orderflow.local' http://localhost/api/tasks | jq -r '.source, (.tasks | length)'
+curl -sS -H 'Host: orderflow.local' http://localhost/api/tasks | jq -e '.source == "cache"' >/dev/null \
+  || fail "the second read did not come from the redis cache"
+ok "the frontend served, the API wrote to Postgres and the second read came from Redis"
 
 section "6. proof: a pod is killed and traffic does not notice"
-VICTIM=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app.kubernetes.io/component=api -o jsonpath='{.items[0].metadata.name}')
+VICTIM=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o jsonpath='{.items[0].metadata.name}')
 echo "victim pod: $VICTIM"
 RESULT_FILE=$(mktemp)
 ( okc=0; failed=0
@@ -97,89 +93,104 @@ RESULT_FILE=$(mktemp)
   echo "requests during replacement: ok=${okc} failed=${failed}" | tee "$RESULT_FILE" ) &
 CURLPID=$!
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod "$VICTIM" --wait=false
-"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app.kubernetes.io/component=api --timeout=180s
+"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app=api --timeout=180s
 wait $CURLPID
-"${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app.kubernetes.io/component=api -o wide
-"${KUBECTL[@]}" -n "$NAMESPACE" logs "$VICTIM" --tail=3 2>/dev/null || echo "(victim pod log already gone, expected)"
+"${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o wide
 grep -qE 'failed=[1-9]' "$RESULT_FILE" && fail "the API dropped requests while a replica was replaced"
 ok "the replacement pod became Ready and the API answered every request during the swap"
 
 section "7. proof: the database keeps its data when its pod is replaced"
-BEFORE=$(curl -sS -H 'Host: orderflow.local' http://localhost/api/stats)
-echo "stats before: $BEFORE"
-PGPOD=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app.kubernetes.io/component=postgres -o jsonpath='{.items[0].metadata.name}')
+BEFORE=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks')
+echo "tasks before: $BEFORE"
+PGPOD=$("${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}')
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod "$PGPOD"
-"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app.kubernetes.io/component=postgres --timeout=300s
-for i in $(seq 1 40); do curl -sf -H 'Host: orderflow.local' http://localhost/readyz >/dev/null && break; sleep 3; done
-AFTER=$(curl -sS -H 'Host: orderflow.local' http://localhost/api/stats)
-echo "stats after:  $AFTER"
+"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=Ready pod -l app=postgres --timeout=300s
+for i in $(seq 1 40); do curl -sf -H 'Host: orderflow.local' http://localhost/api/readyz >/dev/null && break; sleep 3; done
+AFTER=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks')
+echo "tasks after:  $AFTER"
 "${KUBECTL[@]}" -n "$NAMESPACE" get pvc
-"${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app.kubernetes.io/component=postgres -o wide
-[ "$BEFORE" = "$AFTER" ] || fail "job data did not survive the database pod being replaced"
-ok "the StatefulSet pod came back on the same PVC and every job row was still there"
+[ "$BEFORE" = "$AFTER" ] || fail "task rows did not survive the database pod being replaced"
+ok "the StatefulSet pod came back on the same PVC with all ${AFTER} tasks still there"
 
 section "8. proof: NetworkPolicy lets the API in and keeps the database closed"
 "${KUBECTL[@]}" -n default run netpol-test --rm -i --restart=Never --image=busybox:1.36 --command -- \
-  sh -c 'if nc -w 3 orderflow-api.orderflow.svc.cluster.local 80 < /dev/null; then echo "api: ALLOWED"; else echo "api: BLOCKED"; fi;
-         if nc -w 3 orderflow-postgres.orderflow.svc.cluster.local 5432 < /dev/null; then echo "postgres: ALLOWED"; else echo "postgres: BLOCKED"; fi' \
+  sh -c 'if nc -w 3 api.orderflow.svc.cluster.local 80 < /dev/null; then echo "api: ALLOWED"; else echo "api: BLOCKED"; fi;
+         if nc -w 3 postgres.orderflow.svc.cluster.local 5432 < /dev/null; then echo "postgres: ALLOWED"; else echo "postgres: BLOCKED"; fi' \
   | tee /tmp/netpol.out
 grep -q 'api: ALLOWED' /tmp/netpol.out || fail "the API was not reachable from another namespace"
 grep -q 'postgres: BLOCKED' /tmp/netpol.out || fail "the database was reachable from another namespace"
-ok "same pod, same namespace: the API accepted the connection and PostgreSQL refused it"
+ok "same pod, same moment: the API accepted the connection and PostgreSQL refused it"
 
 section "9. proof: the HPA scales the API under CPU load"
 "${KUBECTL[@]}" -n "$NAMESPACE" get hpa
 "${KUBECTL[@]}" -n "$NAMESPACE" run loadgen --image=busybox:1.36 --restart=Never \
-  --command -- sh -c 'for i in 1 2 3 4; do (while true; do wget -q -O /dev/null "http://orderflow-api/api/fib?n=32"; done) & done; wait'
+  --command -- sh -c 'for i in 1 2 3 4; do (while true; do wget -q -O /dev/null "http://api/api/fib?n=32"; done) & done; wait'
 for i in $(seq 1 20); do
   sleep 15
-  REPLICAS=$("${KUBECTL[@]}" -n "$NAMESPACE" get deploy orderflow-api -o jsonpath='{.status.readyReplicas}')
+  REPLICAS=$("${KUBECTL[@]}" -n "$NAMESPACE" get deploy api -o jsonpath='{.status.readyReplicas}')
   echo "t+$((i*15))s ready replicas: ${REPLICAS:-0}"
-  "${KUBECTL[@]}" -n "$NAMESPACE" get hpa orderflow-api --no-headers
+  "${KUBECTL[@]}" -n "$NAMESPACE" get hpa api --no-headers
   if [ "${REPLICAS:-0}" -ge 4 ]; then break; fi
 done
-"${KUBECTL[@]}" -n "$NAMESPACE" describe hpa orderflow-api | tail -20
+"${KUBECTL[@]}" -n "$NAMESPACE" describe hpa api | tail -15
 "${KUBECTL[@]}" -n "$NAMESPACE" delete pod loadgen --ignore-not-found
-SCALED=$("${KUBECTL[@]}" -n "$NAMESPACE" get deploy orderflow-api -o jsonpath='{.status.readyReplicas}')
+SCALED=$("${KUBECTL[@]}" -n "$NAMESPACE" get deploy api -o jsonpath='{.status.readyReplicas}')
 [ "${SCALED:-0}" -ge 4 ] || fail "the HPA did not scale the API past ${SCALED:-0} replicas"
 ok "the HPA scaled the API deployment to ${SCALED} replicas"
 
 section "10. proof: a broken image is caught and rolled back"
-"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/orderflow-api api="${IMAGE_PREFIX}/api:does-not-exist"
+"${KUBECTL[@]}" -n "$NAMESPACE" set image deploy/api api="${IMAGE_PREFIX}/api:does-not-exist"
 sleep 25
-"${KUBECTL[@]}" -n "$NAMESPACE" rollout status deploy/orderflow-api --timeout=30s || echo "rollout is stuck, as expected"
-"${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app.kubernetes.io/component=api -o wide
-"${KUBECTL[@]}" -n "$NAMESPACE" rollout undo deploy/orderflow-api
-"${KUBECTL[@]}" -n "$NAMESPACE" rollout status deploy/orderflow-api --timeout=240s
+"${KUBECTL[@]}" -n "$NAMESPACE" rollout status deploy/api --timeout=30s || echo "rollout is stuck, as expected"
+"${KUBECTL[@]}" -n "$NAMESPACE" get pods -l app=api -o wide
+"${KUBECTL[@]}" -n "$NAMESPACE" rollout undo deploy/api
+"${KUBECTL[@]}" -n "$NAMESPACE" rollout status deploy/api --timeout=240s
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' http://localhost/healthz)
-echo "post-rollback /healthz status: $CODE"
+echo "post-rollback /healthz: $CODE"
 [ "$CODE" = "200" ] || fail "the API is not healthy after the rollback"
 ok "the bad image stalled the rollout, the rollback restored the previous version and the API is healthy"
 
 section "11. proof: RBAC - the janitor may delete pods and nothing else"
 "${KUBECTL[@]}" -n "$NAMESPACE" run finished-pod --image=busybox:1.36 --restart=Never --command -- true
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=jsonpath='{.status.phase}'=Succeeded pod/finished-pod --timeout=120s
-"${KUBECTL[@]}" -n "$NAMESPACE" create job janitor-manual --from=cronjob/orderflow-janitor
+"${KUBECTL[@]}" -n "$NAMESPACE" create job janitor-manual --from=cronjob/janitor
 "${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/janitor-manual --timeout=180s
 "${KUBECTL[@]}" -n "$NAMESPACE" logs job/janitor-manual
-echo "--- pods after the janitor ran (finished-pod should be gone) ---"
 "${KUBECTL[@]}" -n "$NAMESPACE" get pods
 "${KUBECTL[@]}" -n "$NAMESPACE" get pod finished-pod >/dev/null 2>&1 && fail "the janitor did not delete the finished pod"
-JAN="system:serviceaccount:${NAMESPACE}:orderflow-janitor"
-APP="system:serviceaccount:${NAMESPACE}:orderflow"
+JAN="system:serviceaccount:${NAMESPACE}:janitor"
+APP="system:serviceaccount:${NAMESPACE}:api"
 echo -n "janitor delete pods:        "; "${KUBECTL[@]}" auth can-i delete pods --as="$JAN" -n "$NAMESPACE"
 echo -n "janitor delete deployments: "; "${KUBECTL[@]}" auth can-i delete deployments --as="$JAN" -n "$NAMESPACE" || true
 echo -n "janitor get secrets:        "; "${KUBECTL[@]}" auth can-i get secrets --as="$JAN" -n "$NAMESPACE" || true
-echo -n "app list pods:              "; "${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" || true
+echo -n "api list pods:              "; "${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" || true
 "${KUBECTL[@]}" auth can-i delete pods --as="$JAN" -n "$NAMESPACE" | grep -qx yes || fail "the janitor cannot delete pods"
 "${KUBECTL[@]}" auth can-i delete deployments --as="$JAN" -n "$NAMESPACE" | grep -qx no || fail "the janitor can delete deployments, the Role is too wide"
 "${KUBECTL[@]}" auth can-i get secrets --as="$JAN" -n "$NAMESPACE" | grep -qx no || fail "the janitor can read secrets"
-"${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" | grep -qx no || fail "the application service account has API permissions it does not need"
-ok "the janitor deleted a finished pod and is denied deployments and secrets; the app identity has no permissions at all"
+"${KUBECTL[@]}" auth can-i list pods --as="$APP" -n "$NAMESPACE" | grep -qx no || fail "the API service account has permissions it does not need"
+ok "the janitor deleted a finished pod and is denied deployments and secrets; the API identity has no permissions"
 
-section "12. summary"
-"${KUBECTL[@]}" -n "$NAMESPACE" get deploy,sts,svc,hpa,pdb,cronjob -o wide
+section "12. proof: backup and restore actually restore"
+curl -sS -X POST -H 'Host: orderflow.local' -H 'content-type: application/json' \
+  -d '{"title":"survives-a-restore"}' http://localhost/api/tasks; echo
+"${KUBECTL[@]}" -n "$NAMESPACE" delete job backup-manual --ignore-not-found
+"${KUBECTL[@]}" -n "$NAMESPACE" create job backup-manual --from=cronjob/db-backup
+"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/backup-manual --timeout=300s
+"${KUBECTL[@]}" -n "$NAMESPACE" logs job/backup-manual
+echo "--- wiping the table to prove the restore is what brings the rows back ---"
+"${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -c 'TRUNCATE tasks RESTART IDENTITY'
+"${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc 'SELECT count(*) FROM tasks'
+"${KUBECTL[@]}" -n "$NAMESPACE" patch job db-restore --type=merge -p '{"spec":{"suspend":false}}'
+"${KUBECTL[@]}" -n "$NAMESPACE" wait --for=condition=complete job/db-restore --timeout=300s
+"${KUBECTL[@]}" -n "$NAMESPACE" logs job/db-restore
+RESTORED=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- psql -U orderflow -d orderflow -tAc "SELECT count(*) FROM tasks WHERE title='survives-a-restore'")
+echo "rows named survives-a-restore after restore: $RESTORED"
+[ "${RESTORED:-0}" -ge 1 ] || fail "the restore did not bring the rows back"
+ok "the CronJob wrote a dump, the table was wiped, and the restore Job brought the rows back"
+
+section "13. summary"
+"${KUBECTL[@]}" -n "$NAMESPACE" get deploy,sts,svc,ingress,hpa,pdb,cronjob -o wide
 "${KUBECTL[@]}" -n "$NAMESPACE" top pods || true
-"${KUBECTL[@]}" -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -15
+"${KUBECTL[@]}" -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -12
 echo
 echo "transcript written to ${LOG#"$ROOT/"}"
