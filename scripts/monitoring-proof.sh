@@ -147,8 +147,14 @@ done
 
 DASH=$(grafana /api/dashboards/uid/orderflow)
 PANELS=$(printf '%s' "$DASH" | jq -r '.dashboard.panels | length' 2>/dev/null || echo 0)
-DS=$(grafana /api/datasources | jq -r '.[0].uid // empty' 2>/dev/null || true)
-[ -n "${DS:-}" ] || fail "Grafana has no datasource: $(short "$(grafana /api/datasources)")"
+# The chart ships two datasources and the first in the list is Alertmanager, so
+# pick Prometheus by type rather than by position.
+SOURCES=$(grafana /api/datasources)
+DS=$(printf '%s' "$SOURCES" | jq -r '[.[] | select(.type == "prometheus")][0].uid // empty' 2>/dev/null || true)
+DEFAULT_TYPE=$(printf '%s' "$SOURCES" | jq -r '[.[] | select(.isDefault == true)][0].type // empty' 2>/dev/null || true)
+[ -n "${DS:-}" ] || fail "Grafana has no Prometheus datasource: $(short "$SOURCES")"
+# The panels carry no datasource of their own, so they follow the default one.
+[ "${DEFAULT_TYPE:-}" = "prometheus" ] || fail "Grafana's default datasource is '${DEFAULT_TYPE}', the panels need Prometheus"
 
 PROXY=$(grafana "/api/datasources/proxy/uid/${DS}/api/v1/query?query=orderflow_up" | jq -r '.data.result | length' 2>/dev/null || echo 0)
 if [ "${PROXY:-0}" -lt 1 ]; then
