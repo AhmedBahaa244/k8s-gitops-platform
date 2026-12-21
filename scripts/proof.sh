@@ -147,10 +147,28 @@ echo "tasks after:  $AFTER"
 ok "the StatefulSet pod came back on the same PVC with all ${AFTER} tasks still there"
 
 section "8. proof: NetworkPolicy lets the API in and keeps the database closed"
-"${KUBECTL[@]}" -n default run netpol-test --rm -i --restart=Never --image=busybox:1.36 --command -- \
-  sh -c 'if nc -w 3 api.orderflow.svc.cluster.local 80 < /dev/null; then echo "api: ALLOWED"; else echo "api: BLOCKED"; fi;
-         if nc -w 3 postgres.orderflow.svc.cluster.local 5432 < /dev/null; then echo "postgres: ALLOWED"; else echo "postgres: BLOCKED"; fi' \
-  | tee /tmp/netpol.out
+# A pod in the default namespace, not `kubectl run -i`: the interactive attach
+# dropped the first line of output, which is exactly the line being asserted.
+cat <<'YAML' | "${KUBECTL[@]}" apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: netpol-test
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+    - name: test
+      image: busybox:1.36
+      command: ["sh", "-c"]
+      args:
+        - |
+          if nc -w 3 api.orderflow.svc.cluster.local 80 < /dev/null; then echo "api: ALLOWED"; else echo "api: BLOCKED"; fi
+          if nc -w 3 postgres.orderflow.svc.cluster.local 5432 < /dev/null; then echo "postgres: ALLOWED"; else echo "postgres: BLOCKED"; fi
+YAML
+"${KUBECTL[@]}" -n default wait --for=jsonpath='{.status.phase}'=Succeeded pod/netpol-test --timeout=120s
+"${KUBECTL[@]}" -n default logs netpol-test | tee /tmp/netpol.out
+"${KUBECTL[@]}" -n default delete pod netpol-test --ignore-not-found
 grep -q 'api: ALLOWED' /tmp/netpol.out || fail "the API was not reachable from another namespace"
 grep -q 'postgres: BLOCKED' /tmp/netpol.out || fail "the database was reachable from another namespace"
 ok "same pod, same moment: the API accepted the connection and PostgreSQL refused it"
