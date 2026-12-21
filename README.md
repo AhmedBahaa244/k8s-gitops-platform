@@ -56,7 +56,40 @@ Each step asserts the result and exits non-zero if it did not happen.
 8. run the backup CronJob, truncate the table, run the restore Job, and check the row comes back
 
 <!-- PROOF:START -->
-The proof run has not finished yet. When it does, the transcript and the link to the run go here.
+Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50768707172 (21 December 2026, 09:20 UTC, 8m19s)
+
+The job builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, applies `k8s/`, then runs the checks. Each line below is a `[PASS]` from that run, with the numbers it printed:
+
+```
+[PASS] the frontend served, the API wrote to Postgres and the second read came from Redis
+       first read: source=database, 3 tasks; second read: source=cache, 3 tasks
+
+[PASS] the replacement pod became Ready and the API answered every request during the swap
+       requests during replacement: ok=60 failed=0
+
+[PASS] the StatefulSet pod came back on the same PVC with all 3 tasks still there
+       tasks before: 3 / tasks after: 3, pvc data-postgres-0 Bound
+
+[PASS] same pod, same moment: the API accepted the connection and PostgreSQL refused it
+       api: ALLOWED / postgres: BLOCKED
+
+[PASS] the HPA scaled the API deployment to 6 replicas
+       cpu target 60% of a 100m request, maxReplicas 6
+
+[PASS] the bad image stalled the rollout, the rollback restored the previous version and the API is healthy
+       image tag does-not-exist, rollout status timed out, rollout undo, /healthz 200
+
+[PASS] the janitor deleted a finished pod and is denied deployments and secrets; the API identity has no permissions
+       janitor delete pods: yes / delete deployments: no / get secrets: no / api list pods: no
+
+[PASS] the CronJob wrote a dump, the table was wiped, and the restore Job brought the rows back
+       latest.dump 2859 bytes, TRUNCATE TABLE, count 0, restore, count 4,
+       rows named survives-a-restore after restore: 1
+```
+
+The full transcript is the `proof-transcript` artifact on that run, and it is printed in the job summary. It is also in the repository under `docs/proof/` when you run `make proof` yourself.
+
+What the run does not prove: anything on a managed cluster, anything about TLS or external DNS, and anything about running more than one PostgreSQL instance. Those are in the list below.
 <!-- PROOF:END -->
 
 ## Things worth knowing
