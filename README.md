@@ -68,7 +68,7 @@ Each step asserts the result and exits non-zero if it did not happen.
 9. a pod that asks for no resources gets the LimitRange defaults, and a pod asking for 2 CPUs is refused
 
 <!-- PROOF:START -->
-Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50780720949 (21 December 2026, 10:26 UTC)
+Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50783237647 (21 December 2026, 10:44 UTC)
 
 The job builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, installs the chart with Helm, then runs the checks. Each line below is a `[PASS]` from that run, with the numbers it printed:
 
@@ -102,6 +102,8 @@ The job builds the images, creates a three-node kind cluster, installs metrics-s
        resources on a pod that asked for none: 100m/300m
        Error from server (Forbidden): maximum cpu usage per Container is 1, but limit is 2
 ```
+
+The same run also lints the YAML and scans both images with Trivy. The scan gate found three CRITICAL vulnerabilities with fixes in the frontend image (alpine 3.21: brotli and openssl), the base was moved to nginx 1.31 on alpine 3.24, and the next run reported `CRITICAL: 0` for both images - api 3 HIGH, frontend 9 HIGH, none of them fixable upstream yet.
 
 The full transcript is the `proof-transcript` artifact on that run, and it is printed in the job summary. It is also in the repository under `docs/proof/` when you run `make proof` yourself.
 
