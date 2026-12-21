@@ -37,6 +37,17 @@ kind load docker-image "${IMAGE_PREFIX}/api:${IMAGE_TAG}" --name "$CLUSTER_NAME"
 kind load docker-image "${IMAGE_PREFIX}/frontend:${IMAGE_TAG}" --name "$CLUSTER_NAME"
 "${KUBECTL[@]}" get nodes
 
+# The HPA needs a metrics API. Without metrics-server it reports
+# ScalingActive=False/FailedGetResourceMetric, and ArgoCD reads that as Degraded.
+"${KUBECTL[@]}" apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+"${KUBECTL[@]}" -n kube-system patch deployment metrics-server --type=json \
+  -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+"${KUBECTL[@]}" -n kube-system rollout status deployment/metrics-server --timeout=180s
+for i in $(seq 1 24); do
+  if "${KUBECTL[@]}" top nodes >/dev/null 2>&1; then echo "metrics API answers after $((i*5))s"; break; fi
+  sleep 5
+done
+
 section "2. install ArgoCD ${ARGO_VERSION}"
 "${KUBECTL[@]}" create namespace argocd --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f -
 # Server-side apply: the ArgoCD CRDs are large enough that client-side apply
@@ -63,13 +74,18 @@ NAMESPACE="$NAMESPACE" CONTEXT="kind-${CLUSTER_NAME}" bash "$ROOT/scripts/create
 section "4. hand ArgoCD the Application"
 "${KUBECTL[@]}" apply -f "$ROOT/gitops/application.yaml"
 
-# The images in values.yaml are the GHCR ones. In this job they only exist on
-# the runner, so the Application gets an override. valuesObject wins over the
-# valueFiles, and it lives on the cluster object, not in git.
+# Two environment overrides, both on the cluster object and not in git:
+#  - the images in values.yaml are the GHCR ones, and in this job they only
+#    exist on the runner;
+#  - there is no ingress controller in this throwaway cluster, so an Ingress
+#    object would sit there without an address and ArgoCD would keep the whole
+#    Application at Progressing. The ingress is proved end to end in proof.sh.
 "${KUBECTL[@]}" -n argocd patch application orderflow --type=merge -p "$(cat <<JSON
-{"spec":{"source":{"helm":{"valuesObject":{"images":{
-  "api":{"repository":"${IMAGE_PREFIX}/api","tag":"${IMAGE_TAG}","digest":""},
-  "frontend":{"repository":"${IMAGE_PREFIX}/frontend","tag":"${IMAGE_TAG}","digest":""}}}}}}}
+{"spec":{"source":{"helm":{"valuesObject":{
+  "images":{
+    "api":{"repository":"${IMAGE_PREFIX}/api","tag":"${IMAGE_TAG}","digest":""},
+    "frontend":{"repository":"${IMAGE_PREFIX}/frontend","tag":"${IMAGE_TAG}","digest":""}},
+  "ingress":{"enabled":false}}}}}}
 JSON
 )"
 "${KUBECTL[@]}" -n argocd annotate application orderflow argocd.argoproj.io/refresh=normal --overwrite
@@ -85,8 +101,22 @@ for i in $(seq 1 40); do
   sleep 15
 done
 "${KUBECTL[@]}" -n argocd get application orderflow -o yaml | sed -n '/status:/,$p' | head -30
-[ "$STATUS" = "Synced/Healthy" ] || fail "ArgoCD never reported Synced/Healthy (last: ${STATUS})"
+if [ "$STATUS" != "Synced/Healthy" ]; then
+  "${KUBECTL[@]}" -n argocd get application orderflow -o json \
+    | jq -c '.status.resources[] | select(.health.status != "Healthy")' || true
+  fail "ArgoCD never reported Synced/Healthy (last: ${STATUS})"
+fi
 ok "ArgoCD synced the chart from git and reports the application Healthy"
+
+# Healthy is only worth something if the HPA behind it has real numbers.
+for i in $(seq 1 24); do
+  TARGETS=$("${KUBECTL[@]}" -n "$NAMESPACE" get hpa api -o jsonpath='{.status.currentMetrics[0].resource.current.averageUtilization}' 2>/dev/null || true)
+  [ -n "$TARGETS" ] && break
+  sleep 5
+done
+"${KUBECTL[@]}" -n "$NAMESPACE" get hpa
+[ -n "${TARGETS:-}" ] || fail "the HPA has no CPU numbers, metrics-server is not feeding it"
+ok "the HPA reads CPU at ${TARGETS}% of target, so the metrics API works"
 
 section "6. the application ArgoCD deployed answers"
 "${KUBECTL[@]}" -n "$NAMESPACE" get deploy,sts,svc

@@ -30,12 +30,25 @@ GitOps بيقلب ده: **git هو المصدر الوحيد**، والكلاس�
 
 **الصور.** `values.yaml` فيها صور GHCR. في الـ CI الصور موجودة على الـ runner بس، فالأبليكيشن بيتعمله patch بـ `valuesObject` بيشير للصور المحلية. ده تعديل على الـ Application في الكلاستر، مش على git.
 
+**الـ Ingress في كلاستر الاختبار.** مفيش ingress controller في الكلاستر اللي بيشغل اختبار GitOps، فالأفضل إن الـ Ingress يتقفل في الـ patch (`ingress.enabled: false`) بدل ما يفضل resource معلّق من غير عنوان. الـ Ingress نفسه متجرّب من الأول للآخر في `scripts/proof.sh`.
+
+## حاجتين ظهرت في أول تشغيل
+
+أول تشغيل للـ job فشل، وده اللي اتعلمته:
+
+**1. تثبيت ArgoCD بالطريقة العادية مش نافع.** الـ CRDs بتاعته كبيرة، و`kubectl apply` العادي بيحفظ نسخة من المانيفست في annotation اسمه `last-applied-configuration`، والـ annotation حده 256 كيلوبايت. الحل: `kubectl apply --server-side --force-conflicts`، اللي بيخلي الـ API server نفسه يحسب الفرق ومش محتاج الـ annotation.
+
+**2. الـ Application بقى `Degraded` والسبب مش التطبيق.** الحالة كانت `Synced` بس `Degraded`، والرسالة `Caused by autoscaling/HorizontalPodAutoscaler:orderflow/api`. السبب إن ArgoCD بيقرأ شرط `ScalingActive` جوه الـ HPA، ولما مفيش metrics API بيبقى `False` بسبة `FailedGetResourceMetric`، فيترجمها `Degraded`. الحل: تثبيت metrics-server في نفس الـ job. الدرس: `Degraded` من ArgoCD معناه "resource جوه التطبيق حالته وحشة"، لازم تقرا `.status.resources` عشان تعرف مين.
+
+الحاجة التانية اللي كانت هتضرب: ArgoCD بيعتبر أي `Ingress` من غير عنوان في `status.loadBalancer` حالته `Progressing`، وده بيسحب حالة التطبيق كله. في كلاستر مفيهوش load balancer الـ Ingress بيفضل `Progressing` للأبد، علشان كده بيتقفل في بيئة الاختبار دي بس.
+
 ## الأوامر
 
 ```bash
 # تثبيت ArgoCD
 kubectl create namespace argocd
-kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml
+kubectl apply --server-side --force-conflicts -n argocd \
+  -f https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.7/manifests/install.yaml
 
 # تسليم التطبيق (ده الحاجة الوحيدة اللي بتتعمل باليد)
 kubectl apply -f gitops/application.yaml
