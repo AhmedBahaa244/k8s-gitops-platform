@@ -18,6 +18,12 @@ KUBECTL=(kubectl --context "kind-${CLUSTER_NAME}")
 
 log() { printf '%s\n' "$*"; }
 
+# Milliseconds from bash's own clock. `date +%s%3N` spawns a process per reading
+# and a busy host can step the wall clock between the two readings, which is how
+# a restore once measured -59 ms. If the clock does move, say so instead of
+# printing a number that cannot be true.
+now_ms() { local t=${EPOCHREALTIME/./}; printf '%s' $(( t / 1000 )); }
+
 newest_dump() {
   # sed, not head: under pipefail a head that closes the pipe fails the script.
   ls -1t "$OUT_DIR"/orderflow-*.dump 2>/dev/null | sed -n '1p'
@@ -28,10 +34,10 @@ cmd_backup() {
   local stamp file started elapsed bytes entries
   stamp="$(date -u +%Y%m%dT%H%M%SZ)"
   file="$OUT_DIR/orderflow-${stamp}.dump"
-  started=$(date +%s%3N)
+  started=$(now_ms)
   "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     pg_dump --format=custom --no-owner -U orderflow -d orderflow >"$file"
-  elapsed=$(( $(date +%s%3N) - started ))
+  elapsed=$(( $(now_ms) - started ))
   bytes=$(wc -c <"$file")
   [ "$bytes" -gt 0 ] || { log "the dump is empty, that is not a backup"; return 1; }
   # pg_restore reading the file back is the cheapest honest check that the dump
@@ -66,10 +72,14 @@ cmd_verify_restore() {
     psql -U orderflow -d postgres -q -c 'DROP DATABASE IF EXISTS orderflow_verify'
   "${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     psql -U orderflow -d postgres -q -c 'CREATE DATABASE orderflow_verify'
-  started=$(date +%s%3N)
+  started=$(now_ms)
   "${KUBECTL[@]}" -n "$NAMESPACE" exec -i statefulset/postgres -- \
     pg_restore --no-owner -U orderflow -d orderflow_verify <"$file"
-  elapsed=$(( $(date +%s%3N) - started ))
+  elapsed=$(( $(now_ms) - started ))
+  if [ "$elapsed" -lt 0 ]; then
+    log "the clock moved backwards during the restore (${started} -> $(now_ms) ms); this number is not usable"
+    elapsed=0
+  fi
   rows=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
     psql -U orderflow -d orderflow_verify -tAc 'SELECT count(*) FROM tasks')
   named=$("${KUBECTL[@]}" -n "$NAMESPACE" exec statefulset/postgres -- \
