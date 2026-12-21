@@ -66,9 +66,9 @@ Each step asserts the result and exits non-zero if it did not happen.
 9. a pod that asks for no resources gets the LimitRange defaults, and a pod asking for 2 CPUs is refused
 
 <!-- PROOF:START -->
-Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50773796577 (21 December 2026, 09:49 UTC)
+Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50780720949 (21 December 2026, 10:26 UTC)
 
-The job builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, applies `k8s/`, then runs the checks. Each line below is a `[PASS]` from that run, with the numbers it printed:
+The job builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, installs the chart with Helm, then runs the checks. Each line below is a `[PASS]` from that run, with the numbers it printed:
 
 ```
 [PASS] the frontend served, the API wrote to Postgres and the second read came from Redis
