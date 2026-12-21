@@ -1,0 +1,80 @@
+# The Grafana sidecar loads any ConfigMap labelled grafana_dashboard, so the
+# dashboard is a file in git like everything else, not a thing someone built in
+# the UI and forgot to export.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orderflow-dashboard
+  namespace: monitoring
+  labels:
+    grafana_dashboard: "1"
+data:
+  orderflow.json: |-
+    {
+      "uid": "orderflow",
+      "title": "orderflow API",
+      "tags": ["orderflow"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 1,
+      "refresh": "30s",
+      "time": {"from": "now-15m", "to": "now"},
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Requests per second by status",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+          "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (status) (rate(orderflow_http_requests_total[5m]))",
+              "legendFormat": "{{status}}"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Error ratio",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+          "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1}, "overrides": []},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(orderflow_http_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(orderflow_http_requests_total[5m])), 0.001)",
+              "legendFormat": "5xx share"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "timeseries",
+          "title": "Average response time",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "rate(orderflow_http_request_duration_seconds_sum[5m]) / clamp_min(rate(orderflow_http_request_duration_seconds_count[5m]), 0.001)",
+              "legendFormat": "average"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "timeseries",
+          "title": "Cache hit ratio",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1}, "overrides": []},
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum(rate(orderflow_cache_lookups_total{result=\"hit\"}[5m])) / clamp_min(sum(rate(orderflow_cache_lookups_total[5m])), 0.001)",
+              "legendFormat": "hits"
+            }
+          ]
+        }
+      ]
+    }

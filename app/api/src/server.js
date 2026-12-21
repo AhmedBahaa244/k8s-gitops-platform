@@ -66,6 +66,58 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '32kb' }));
 
+// Metrics without a client library. Prometheus scrapes the text format, so a
+// counter per route and status plus a duration summary is enough to build the
+// dashboard and the alert on. Route names are normalised, never the raw path:
+// a label per task id would be one time series per row in the database.
+const requestCounters = new Map();
+const cacheLookups = { hit: 0, miss: 0 };
+let durationSum = 0;
+let durationCount = 0;
+
+function routeLabel(req) {
+  if (req.path === '/healthz' || req.path === '/readyz') return req.path;
+  if (req.path === '/api/tasks') return '/api/tasks';
+  if (req.path === '/api/fib') return '/api/fib';
+  if (/^\/api\/tasks\/[^/]+$/.test(req.path)) return '/api/tasks/:id';
+  return 'other';
+}
+
+app.use((req, res, next) => {
+  if (req.path === '/metrics') return next();
+  const started = process.hrtime.bigint();
+  res.on('finish', () => {
+    const key = `${req.method}|${routeLabel(req)}|${res.statusCode}`;
+    requestCounters.set(key, (requestCounters.get(key) || 0) + 1);
+    durationSum += Number(process.hrtime.bigint() - started) / 1e9;
+    durationCount += 1;
+  });
+  return next();
+});
+
+app.get('/metrics', (req, res) => {
+  const out = [
+    '# HELP orderflow_http_requests_total Requests handled, by method, route and status.',
+    '# TYPE orderflow_http_requests_total counter',
+  ];
+  for (const [key, value] of requestCounters) {
+    const [method, route, status] = key.split('|');
+    out.push(`orderflow_http_requests_total{method="${method}",route="${route}",status="${status}"} ${value}`);
+  }
+  out.push('# HELP orderflow_http_request_duration_seconds Time spent handling requests.');
+  out.push('# TYPE orderflow_http_request_duration_seconds summary');
+  out.push(`orderflow_http_request_duration_seconds_sum ${durationSum.toFixed(6)}`);
+  out.push(`orderflow_http_request_duration_seconds_count ${durationCount}`);
+  out.push('# HELP orderflow_cache_lookups_total Cache lookups on the task list.');
+  out.push('# TYPE orderflow_cache_lookups_total counter');
+  out.push(`orderflow_cache_lookups_total{result="hit"} ${cacheLookups.hit}`);
+  out.push(`orderflow_cache_lookups_total{result="miss"} ${cacheLookups.miss}`);
+  out.push('# HELP orderflow_up 1 while the process is answering scrapes.');
+  out.push('# TYPE orderflow_up gauge');
+  out.push('orderflow_up 1');
+  res.set('content-type', 'text/plain; version=0.0.4; charset=utf-8').send(`${out.join('\n')}\n`);
+});
+
 app.get('/healthz', (req, res) => res.json({ status: 'ok' }));
 
 // Readiness means "I can serve a request", so both dependencies are checked.
@@ -87,7 +139,11 @@ app.get('/readyz', async (req, res) => {
 app.get('/api/tasks', async (req, res, next) => {
   try {
     const cached = await redis.get(CACHE_KEY).catch(() => null);
-    if (cached) return res.json({ source: 'cache', tasks: JSON.parse(cached) });
+    if (cached) {
+      cacheLookups.hit += 1;
+      return res.json({ source: 'cache', tasks: JSON.parse(cached) });
+    }
+    cacheLookups.miss += 1;
     const out = await pool.query('SELECT id, title, done, created_at FROM tasks ORDER BY id DESC LIMIT 100');
     await redis.set(CACHE_KEY, JSON.stringify(out.rows), { EX: CACHE_TTL_SECONDS }).catch(() => {});
     return res.json({ source: 'database', tasks: out.rows });

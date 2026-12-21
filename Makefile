@@ -3,7 +3,7 @@ NAMESPACE ?= orderflow
 IMAGE_PREFIX ?= orderflow
 IMAGE_TAG ?= dev
 
-.PHONY: help lint template apply secret up proof gitops-proof down
+.PHONY: help lint template apply secret up proof gitops-proof monitoring-proof down
 
 help:
 	@echo "make lint      helm lint plus schema validation of the rendered chart"
@@ -13,6 +13,7 @@ help:
 	@echo "make up        build images, create the kind cluster, install add-ons, install the chart"
 	@echo "make proof     the full proof run: deploy, break things, assert the recovery"
 	@echo "make gitops-proof  install ArgoCD, let it deploy, then delete a resource by hand"
+	@echo "make monitoring-proof  install Prometheus, Grafana and Alertmanager, then fire an alert"
 	@echo "make down      delete the kind cluster"
 
 lint:
@@ -39,6 +40,9 @@ proof:
 
 gitops-proof:
 	CLUSTER_NAME=$(CLUSTER) NAMESPACE=$(NAMESPACE) IMAGE_PREFIX=$(IMAGE_PREFIX) IMAGE_TAG=$(IMAGE_TAG) ./scripts/gitops-proof.sh
+
+monitoring-proof:
+	CLUSTER_NAME=$(CLUSTER) NAMESPACE=$(NAMESPACE) IMAGE_PREFIX=$(IMAGE_PREFIX) IMAGE_TAG=$(IMAGE_TAG) ./scripts/monitoring-proof.sh
 
 down:
 	CLUSTER_NAME=$(CLUSTER) ./scripts/down.sh

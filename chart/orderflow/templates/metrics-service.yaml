@@ -1,0 +1,23 @@
+{{- if .Values.metrics.enabled }}
+# A second Service for scraping only. The main `api` Service drops pods that are
+# not Ready, which is correct for traffic and wrong for monitoring: a pod whose
+# database is down stops being scraped exactly when the metrics matter.
+# publishNotReadyAddresses keeps it in the endpoint list anyway.
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-metrics
+  labels:
+    app: api-metrics
+    app.kubernetes.io/name: orderflow
+    {{- include "orderflow.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: api
+  ports:
+    - name: metrics
+      port: {{ .Values.api.port }}
+      targetPort: http
+{{- end }}

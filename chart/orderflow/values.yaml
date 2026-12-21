@@ -84,6 +84,13 @@ autoscaling:
   maxReplicas: 6
   targetCPUUtilizationPercentage: 60
 
+# The /metrics endpoint and the Service that exposes it for scraping. The
+# ServiceMonitor itself lives in platform/monitoring, because it needs the
+# Prometheus Operator CRDs and this chart has to install on a cluster without
+# them.
+metrics:
+  enabled: true
+
 podDisruptionBudget:
   enabled: true
   minAvailable: 1

@@ -134,6 +134,44 @@ jobs:
           path: docs/proof/gitops-*.log
           retention-days: 90
 
+  monitoring:
+    name: Monitoring proof (Prometheus, Grafana, Alertmanager)
+    runs-on: ubuntu-latest
+    needs: gitops
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kind, kubectl and helm
+        run: |
+          set -euo pipefail
+          curl -sSLo /tmp/kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install /tmp/kind /usr/local/bin/kind
+          curl -sSLo /tmp/kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          sudo install /tmp/kubectl /usr/local/bin/kubectl
+          curl -sSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" | tar -xz -C /tmp
+          sudo install /tmp/linux-amd64/helm /usr/local/bin/helm
+
+      - name: Run the monitoring proof
+        run: IMAGE_PREFIX=orderflow IMAGE_TAG=ci bash scripts/monitoring-proof.sh
+
+      - name: Put the transcript in the job summary
+        if: always()
+        run: |
+          set -euo pipefail
+          LOG=$(ls -t docs/proof/monitoring-*.log 2>/dev/null | head -1 || true)
+          if [ -n "${LOG:-}" ]; then
+            { echo '### Monitoring transcript'; echo '```'; tail -c 20000 "$LOG"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitoring-transcript
+          path: docs/proof/monitoring-*.log
+          retention-days: 90
+
   scan:
     name: Image scan (Trivy)
     runs-on: ubuntu-latest
@@ -185,7 +223,7 @@ jobs:
   publish:
     name: Build and publish the images
     runs-on: ubuntu-latest
-    needs: [proof, gitops, scan]
+    needs: [proof, gitops, monitoring, scan]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     timeout-minutes: 20
     permissions:

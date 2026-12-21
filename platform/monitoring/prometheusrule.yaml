@@ -1,0 +1,40 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: orderflow
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: orderflow
+spec:
+  groups:
+    - name: orderflow-api
+      rules:
+        # No job label in the expressions on purpose: these metric names only
+        # exist on this API, and a filter on a label the operator invents is the
+        # usual reason a rule silently never fires.
+        - alert: OrderflowApiHighErrorRate
+          expr: |
+            sum(rate(orderflow_http_requests_total{status=~"5.."}[1m]))
+              /
+            sum(rate(orderflow_http_requests_total[1m]))
+              > 0.2
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: More than a fifth of API requests are failing with 5xx
+            description: >-
+              The API answered over 20% of the last minute of requests with a
+              5xx status. Check the database and Redis first; the API returns
+              500 when it cannot reach either of them.
+
+        - alert: OrderflowApiDown
+          expr: up{namespace="orderflow", pod=~"api-.*"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: Prometheus cannot scrape an API pod
+            description: >-
+              The scrape target has been down for a minute. The pod is either
+              gone, restarting, or not answering on the metrics port.

@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: orderflow-api
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: orderflow
+spec:
+  namespaceSelector:
+    matchNames:
+      - orderflow
+  selector:
+    matchLabels:
+      app: api-metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s
