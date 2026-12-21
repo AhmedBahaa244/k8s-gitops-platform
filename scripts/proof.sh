@@ -102,6 +102,17 @@ done
 "${KUBECTL[@]}" -n "$NAMESPACE" get pvc,hpa,pdb,networkpolicy,role,rolebinding,serviceaccount,cronjob
 
 section "5. smoke test through the ingress"
+# Wait until the API answers through the ingress before testing it: the
+# endpoints take a moment to propagate after the pods become Ready, and nginx
+# answers 503 while it has none.
+for i in $(seq 1 30); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: orderflow.local' ${INGRESS}/api/tasks || true)
+  echo "api probe ${i}: ${code:-none}"
+  if [ "${code:-}" = "200" ]; then break; fi
+  sleep 2
+done
+[ "${code:-}" = "200" ] || fail "the API never answered through the ingress"
+
 curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/healthz; echo
 curl -sS --retry 10 --retry-delay 3 --retry-all-errors -H 'Host: orderflow.local' ${INGRESS}/ | grep -o '<title>.*</title>'
 for t in first-task second-task third-task; do
