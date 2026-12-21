@@ -57,9 +57,10 @@ Each step asserts the result and exits non-zero if it did not happen.
 6. deploy an image tag that does not exist, the rollout stalls, roll it back, the API is healthy
 7. the janitor deletes a finished pod, and is denied deployments and secrets; the API identity has no permissions at all
 8. run the backup CronJob, truncate the table, run the restore Job, and check the row comes back
+9. a pod that asks for no resources gets the LimitRange defaults, and a pod asking for 2 CPUs is refused
 
 <!-- PROOF:START -->
-Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50768707172 (21 December 2026, 09:20 UTC, 8m19s)
+Run: https://github.com/AhmedBahaa244/k8s-gitops-platform/actions/runs/50773796577 (21 December 2026, 09:49 UTC)
 
 The job builds the images, creates a three-node kind cluster, installs metrics-server and ingress-nginx, applies `k8s/`, then runs the checks. Each line below is a `[PASS]` from that run, with the numbers it printed:
 
@@ -88,6 +89,10 @@ The job builds the images, creates a three-node kind cluster, installs metrics-s
 [PASS] the CronJob wrote a dump, the table was wiped, and the restore Job brought the rows back
        latest.dump 2859 bytes, TRUNCATE TABLE, count 0, restore, count 4,
        rows named survives-a-restore after restore: 1
+
+[PASS] the LimitRange filled in 100m/300m for a pod that asked for nothing, and a 2 CPU pod was refused
+       resources on a pod that asked for none: 100m/300m
+       Error from server (Forbidden): maximum cpu usage per Container is 1, but limit is 2
 ```
 
 The full transcript is the `proof-transcript` artifact on that run, and it is printed in the job summary. It is also in the repository under `docs/proof/` when you run `make proof` yourself.
