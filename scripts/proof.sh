@@ -29,11 +29,11 @@ run_busybox() {
     spec: {
       securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: "RuntimeDefault"}},
       containers: [{
-        name: $name, image: "busybox:1.36", command: ["sh", "-c"], args: [$cmd],
+        name: $name, image: "busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662", command: ["sh", "-c"], args: [$cmd],
         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}}
       }]
     }}')
-  "${KUBECTL[@]}" -n "$NAMESPACE" run "$name" --image=busybox:1.36 --restart=Never --overrides="$overrides"
+  "${KUBECTL[@]}" -n "$NAMESPACE" run "$name" --image=busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662 --restart=Never --overrides="$overrides"
 }
 
 section "0. environment"
@@ -161,7 +161,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: test
-      image: busybox:1.36
+      image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
       command: ["sh", "-c"]
       args:
         - |
@@ -247,7 +247,39 @@ echo "rows named survives-a-restore after restore: $RESTORED"
 [ "${RESTORED:-0}" -ge 1 ] || fail "the restore did not bring the rows back"
 ok "the CronJob wrote a dump, the table was wiped, and the restore Job brought the rows back"
 
-section "13. summary"
+section "13. proof: the quota and the limit range are enforced"
+"${KUBECTL[@]}" -n "$NAMESPACE" get resourcequota,limitrange
+run_busybox defaults-check 'sleep 20'
+sleep 4
+DEFAULTS=$("${KUBECTL[@]}" -n "$NAMESPACE" get pod defaults-check -o jsonpath='{.spec.containers[0].resources.requests.cpu}/{.spec.containers[0].resources.limits.cpu}')
+echo "resources on a pod that asked for none: ${DEFAULTS}"
+"${KUBECTL[@]}" -n "$NAMESPACE" delete pod defaults-check --ignore-not-found
+[ "$DEFAULTS" = "100m/300m" ] || fail "the LimitRange did not fill in the defaults (got ${DEFAULTS})"
+
+echo "--- a pod above the LimitRange max must be refused ---"
+if cat <<'YAML' | "${KUBECTL[@]}" apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: too-big
+  namespace: orderflow
+spec:
+  containers:
+    - name: too-big
+      image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+      command: ["sleep", "10"]
+      resources:
+        limits:
+          cpu: "2"
+          memory: 256Mi
+YAML
+then
+  "${KUBECTL[@]}" -n "$NAMESPACE" delete pod too-big --ignore-not-found
+  fail "a pod above the LimitRange max was admitted"
+fi
+ok "the LimitRange filled in 100m/300m for a pod that asked for nothing, and a 2 CPU pod was refused"
+
+section "14. summary"
 "${KUBECTL[@]}" -n "$NAMESPACE" get deploy,sts,svc,ingress,hpa,pdb,cronjob -o wide
 "${KUBECTL[@]}" -n "$NAMESPACE" top pods || true
 "${KUBECTL[@]}" -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -12
