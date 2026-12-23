@@ -240,6 +240,76 @@ What the run does not prove: anything on a managed cluster, a certificate from a
 
 **The restore Job is not installed.** It lives in the chart behind `restore.enabled: false`, so a normal install never puts a restore in the cluster. You render that one file when you need it, which is also what the proof does after wiping the table. A suspended Job would have worked too, except ArgoCD reads a suspended resource as the health of the whole Application.
 
+## Backup and restore
+
+Two layers, because they fail differently: the in-cluster dump covers losing a
+pod or a table, and the off-cluster dump covers losing the cluster.
+
+### The in-cluster dump
+
+`templates/backup.yaml` installs a 1Gi PVC called `backups` and a CronJob called
+`db-backup` that runs `pg_dump --format=custom` into `/backup/latest.dump` on
+`backup.schedule` (default `0 2 * * *`), with `concurrencyPolicy: Forbid` so a
+slow dump is not overlapped by the next one.
+
+Run it now instead of waiting for 02:00, then check the dump is complete rather
+than truncated:
+
+```bash
+kubectl -n orderflow create job --from=cronjob/db-backup db-backup-manual
+kubectl -n orderflow wait --for=condition=complete job/db-backup-manual --timeout=180s
+kubectl -n orderflow logs job/db-backup-manual
+
+kubectl -n orderflow exec statefulset/postgres -- cat /backup/latest.dump > latest.dump
+pg_restore --list latest.dump | head
+```
+
+### Restoring from it
+
+The restore Job is in the chart behind `restore.enabled: false`, so a normal
+install never puts one in the cluster and nothing can restore anything by
+accident. Render it, apply it, read what it printed:
+
+```bash
+helm template orderflow chart/orderflow -f chart/orderflow/values-kind.yaml \
+  --set restore.enabled=true --show-only templates/restore-job.yaml \
+  | kubectl apply -f -
+
+kubectl -n orderflow logs -f job/db-restore
+kubectl -n orderflow delete job db-restore
+```
+
+It truncates `tasks`, restores the data from `/backup/latest.dump` and prints the
+row count. It is the same Job the proof job applies after wiping the table, which
+is where the line `[PASS] the CronJob wrote a dump, the table was wiped, and the
+restore Job brought the rows back` comes from.
+
+### The dump that leaves the cluster
+
+The PVC does not survive the cluster being deleted, so
+`scripts/backup-offsite.sh` streams a dump out through the API server:
+
+```bash
+scripts/backup-offsite.sh backup           # writes ./backups/orderflow-<timestamp>.dump and reads it back with pg_restore --list
+scripts/backup-offsite.sh list             # what is on disk
+scripts/backup-offsite.sh prune            # keep the newest KEEP=3
+scripts/backup-offsite.sh verify-restore   # restore the newest into a scratch database and time it
+```
+
+`OUT_DIR` and `KEEP` are environment variables. `verify-restore` drops and
+recreates a database called `orderflow_verify`, restores into it, prints the row
+count and the elapsed time, then drops it: a backup nobody restored is a
+hypothesis.
+
+In the terms an interview will use, the dump time is the RPO you get if you run
+it on a schedule and the restore time is the RTO you can claim for a database this
+size. Both are printed by the script rather than estimated, and both belong to
+this dump on this cluster.
+
+What this does not do: object storage, encryption at rest, point-in-time
+recovery, or a lifecycle policy. Retention is three files in a directory on the
+machine that ran the script.
+
 ## What it does not do
 
 - No EKS or any managed control plane. kind is a real API server and real kubelets, but it is one machine pretending to be three.
