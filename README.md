@@ -39,6 +39,56 @@ scripts/                 up, proof, gitops-proof, monitoring-proof, durability-p
 
 The API keeps tasks in PostgreSQL and caches the list in Redis for 30 seconds. Every write clears the cache, so the second read comes from Redis and the first one does not.
 
+## The Helm chart and its values
+
+The chart is the source of truth: every object in the tree above is a template
+plus a value, so `helm template` shows exactly what will be applied and a second
+environment is a values file, not a copy of the YAML.
+
+Values are layered, later wins: `chart/orderflow/values.yaml` (every key, the
+defaults), then `chart/orderflow/values-kind.yaml` (what a local kind cluster
+needs), then `--set` on the command line, which is how the CI job points at the
+images it has just built.
+
+| Value | What it changes |
+| --- | --- |
+| `images.api`, `images.frontend` | our two images: repository, tag, optional digest, pull policy |
+| `images.postgres`, `images.redis`, `images.kubectl`, `images.busybox` | third-party images, pinned by digest |
+| `api.replicas`, `api.port`, `api.resources`, `api.probe.*` | the API Deployment, its resources and its probe timings |
+| `frontend.replicas`, `frontend.port`, `frontend.resources` | the nginx Deployment |
+| `redis.replicas`, `redis.port`, `redis.resources` | the cache Deployment and its Service |
+| `postgres.port`, `postgres.storage`, `postgres.storageClassName`, `postgres.resources` | the StatefulSet, the volume claim template and the storage class it asks for |
+| `app.cacheTtlSeconds`, `app.database`, `app.user` | the ConfigMap the API reads |
+| `ingress.enabled`, `ingress.className`, `ingress.host` | the Ingress and its host rule |
+| `ingress.tls.enabled`, `ingress.tls.secretName`, `ingress.tls.clusterIssuer` | the cert-manager annotation and the Secret it fills |
+| `autoscaling.enabled`, `autoscaling.minReplicas`, `autoscaling.maxReplicas`, `autoscaling.targetCPUUtilizationPercentage` | the HPA |
+| `podDisruptionBudget.enabled`, `podDisruptionBudget.minAvailable` | the two PDBs |
+| `networkPolicy.enabled` | the default-deny policies and the allow rules with them |
+| `janitor.enabled`, `janitor.schedule` | the pod-janitor CronJob |
+| `backup.enabled`, `backup.schedule`, `backup.storage` | the dump PVC and the `pg_dump` CronJob |
+| `restore.enabled` | renders the restore Job; false in every normal install |
+| `quota.enabled`, `quota.hard` | the ResourceQuota |
+| `limits.enabled`, `limits.defaultRequest`, `limits.default`, `limits.max` | the LimitRange |
+| `metrics.enabled` | the Service Prometheus scrapes |
+
+Two things are deliberately outside the chart. The database Secret is created by
+`scripts/create-secret.sh` and lives only in the cluster, so an install can never
+write a password into git. The ServiceMonitor is in `platform/monitoring`,
+because it needs the Prometheus Operator CRDs and the chart has to install on a
+cluster that does not have them.
+
+Reading the chart without a cluster:
+
+```bash
+make template      # helm template with the kind values, to stdout
+helm lint chart/orderflow --strict
+helm template orderflow chart/orderflow -f chart/orderflow/values-kind.yaml \
+  --show-only templates/restore-job.yaml --set restore.enabled=true
+```
+
+`--show-only` renders one object at a time, which is also how the restore Job is
+produced when you need it.
+
 ## Running it
 
 Needs Docker, kind, kubectl and Helm.
